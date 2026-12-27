@@ -15,6 +15,10 @@ on:
       backup_repo_id:
         description: "Its number (gh api repos/<owner>/<name> --jq .id)"
         default: ""
+      remove_sync_server:
+        description: "Switch to Claude only: the Anki apps can no longer sync. Make a backup first (cloud/README.md)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,10 +64,14 @@ jobs:
           FLY_APP: ${{ secrets.FLY_APP }}
           BACKUP_REPO: ${{ inputs.backup_repo }}
           BACKUP_REPO_ID: ${{ inputs.backup_repo_id }}
+          REMOVE_SYNC_SERVER: ${{ inputs.remove_sync_server }}
         # No fly.toml in the repository: flyctl then keeps the app's current configuration.
         run: |
           settings=()
           if [ -n "$BACKUP_REPO" ]; then
             settings=(--env "BACKUP_REPO=$BACKUP_REPO" --env "BACKUP_REPO_ID=$BACKUP_REPO_ID")
+          fi
+          if [ "$REMOVE_SYNC_SERVER" = true ]; then  # takes effect with the deploy below
+            flyctl secrets unset SYNC_USER --app "$FLY_APP" --stage
           fi
           flyctl deploy --app "$FLY_APP" --dockerfile cloud/Dockerfile --remote-only --ha=false "${settings[@]}"

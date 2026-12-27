@@ -107,7 +107,8 @@ To switch an existing server over:
 1. Sync Anki on all your devices one last time.
 2. Download an export from `/transfer` and keep it. This step is not optional: it also fetches the images and audio,
    which until then only the sync server has.
-3. `flyctl secrets unset SYNC_USER --app <APP>`. Your devices can no longer sync; do not review in Anki any more.
+3. Actions → *Deploy cloud version* → Run workflow with *remove_sync_server* ticked, or
+   `flyctl secrets unset SYNC_USER --app <APP>`. Your devices can no longer sync; do not review in Anki any more.
 
 To go back: download an export, open it in Anki, delete `/data/syncserver` on the server (it is out of date), set
 `SYNC_USER` again, then sync from Anki and choose **Upload**.
