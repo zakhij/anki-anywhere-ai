@@ -386,7 +386,9 @@ class CloudBridgeTest(unittest.TestCase):
         self.assertEqual(self.b.tool_get_study_stats(deck="Test::Sub")["total"]["reviews"], 1)
 
     def test_sync_without_sync_server(self):
-        self.assertIn("not connected", self.b.tool_sync()["status"])
+        self.b._notify(None)
+        self.assertIn("only copy", self.b.tool_sync()["status"])
+        self.assertIsNone(self.b.dirty_since)  # the background sync has nothing left to try
 
     def test_old_ankiweb_key_is_forgotten(self):
         self.b.shutdown()

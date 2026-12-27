@@ -3,7 +3,7 @@ name: Anki backup
 
 on:
   schedule:
-    - cron: "43 21 * * *"   # every evening, UTC
+    - cron: "17 11 * * *"   # UTC; at night in California. An export ends the chance to undo the last rating
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zakhij/anki-mcp
-          # Fixed to a reviewed commit: this job is given the sync password. Change it only after reading
+          # Fixed to a reviewed commit: this job can read all your cards. Change it only after reading
           # what changed in cloud/backup.py.
           ref: 88188d0249e8a443ad1a47decf6d86f863a11ec7
           persist-credentials: false
@@ -30,7 +30,7 @@ jobs:
       - run: pip install anki==26.9.5
       - run: python cloud/backup.py
         env:
-          SYNC_URL: ${{ secrets.SYNC_URL }}
-          SYNC_USER: ${{ secrets.SYNC_USER }}
+          SERVER_URL: ${{ secrets.SERVER_URL }}
+          BACKUP_TOKEN: ${{ secrets.BACKUP_TOKEN }}
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}

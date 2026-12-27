@@ -6,6 +6,6 @@ RUN pip install --no-cache-dir anki==26.9.5
 RUN test -e /usr/share/zoneinfo/America/Los_Angeles
 WORKDIR /app
 COPY anki-addon/claude_connector/server.py anki-addon/claude_connector/anki_bridge.py \
-     anki-addon/claude_connector/study_settings.py cloud/cloud_app.py /app/
+     anki-addon/claude_connector/study_settings.py cloud/cloud_app.py cloud/transfer.py /app/
 EXPOSE 8080
 CMD ["python", "/app/cloud_app.py"]

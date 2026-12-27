@@ -1,4 +1,4 @@
-"""Backup from a real local sync server, with a stand-in for the gh command.
+"""Backup from a real local server, with a stand-in for the gh command.
 Run: uv run --python 3.13 --with anki==26.9.5 python -m unittest discover -s cloud -p test_backup.py"""
 
 import datetime as dt
@@ -7,7 +7,6 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -16,7 +15,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "anki-addon", "claude_connector"))
 sys.path.insert(0, HERE)
 import backup  # noqa: E402
 import cloud_app  # noqa: E402
-from anki.collection import Collection  # noqa: E402
+import transfer  # noqa: E402
 from test_cloud import free_port  # noqa: E402
 
 
@@ -50,38 +49,34 @@ class FakeGitHub:
 
 
 class BackupTest(unittest.TestCase):
-    USER = "me:correct-horse"
+    """Against a server without a sync server; test_transfer.py covers the export of one with it."""
+
+    TOKEN = "backup-token-0123456789"
 
     def setUp(self):
+        import server
         self.dir = tempfile.mkdtemp()
-        self.sync = cloud_app.SyncServer(self.dir, self.USER, free_port())
-        self.sync.wait_ready()
-        self.device = Collection(os.path.join(self.dir, "device.anki2"))
+        self.b = cloud_app.CloudBridge(self.dir)
+        self.connector = server.ConnectorServer(self.b, os.path.join(self.dir, "state.json"), free_port())
+        self.connector.prefix_routes[transfer.PREFIX] = transfer.make_transfer(self.b, self.connector, self.dir, self.TOKEN)
+        self.connector.start()
         self.github = FakeGitHub()
-        env = {"SYNC_URL": self.sync.endpoint, "SYNC_USER": self.USER, "GH_REPO": "me/private"}
+        env = {"SERVER_URL": "http://127.0.0.1:%d/" % self.connector.port, "BACKUP_TOKEN": self.TOKEN,
+               "GH_REPO": "me/private"}
         for p in (mock.patch.object(backup, "gh", self.github), mock.patch.dict(os.environ, env)):
             p.start()
             self.addCleanup(p.stop)
         self.today = backup.PREFIX + dt.datetime.now(dt.timezone.utc).date().isoformat()
 
     def tearDown(self):
-        self.device.close()
-        self.sync.stop()
+        self.connector.stop()
+        self.b.shutdown()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def fill_server(self):
-        name = self.device.media.write_data("picture.png", b"not really a picture")
+        name = self.b.col.media.write_data("picture.png", b"not really a picture")
         for i in range(3):
-            n = self.device.new_note(self.device.models.by_name("Basic"))
-            n["Front"], n["Back"] = "Q%d <img src='%s'>" % (i, name), "A"
-            self.device.add_note(n, 1)
-        auth = self.device.sync_login("me", "correct-horse", self.sync.endpoint)
-        self.device.close_for_full_sync()
-        self.device.full_upload_or_download(auth=auth, server_usn=None, upload=True)
-        self.device.reopen(after_full_sync=True)
-        self.device.sync_media(auth)
-        while self.device.media_sync_status().active:
-            time.sleep(0.1)
+            self.b.tool_add_note("Default", "Basic", {"Front": "Q%d <img src='%s'>" % (i, name), "Back": "A"})
 
     def test_backup_can_be_restored_and_leaves_the_server_alone(self):
         self.fill_server()
@@ -94,37 +89,15 @@ class BackupTest(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(self.github.files[self.today])
         self.assertEqual(backup.check(path), (3, 1))
-        auth = self.device.sync_login("me", "correct-horse", self.sync.endpoint)
-        out = self.device.sync_collection(auth, sync_media=False)
-        self.assertEqual(out.required, out.NO_CHANGES)
+        self.assertEqual(self.b.col.card_count(), 3)
 
-    def test_media_answers_cut_short(self):
-        import server
-        for i in range(60):  # more than one request's worth (25 files)
-            self.device.media.write_data("f%d.png" % i, b"%d" % i * 100)
+    def test_wrong_token_and_plain_http_are_refused(self):
         self.fill_server()
-        connector = server.ConnectorServer(None, os.path.join(self.dir, "state.json"), free_port())
-        proxy, requests = cloud_app.make_sync_proxy(self.sync.port, connector), []
-
-        def cutting(h):
-            if h.path.endswith("downloadFiles"):
-                requests.append(h.path)
-                if len(requests) in (2, 3):
-                    h.send(200, b"PK cut short", ctype="application/octet-stream")
-                    return
-            proxy(h)
-
-        for prefix in cloud_app.SYNC_PREFIXES:
-            connector.prefix_routes[prefix] = cutting
-        connector.start()
-        self.addCleanup(connector.stop)
-        with mock.patch.dict(os.environ, {"SYNC_URL": "http://127.0.0.1:%d/" % connector.port}):
+        with mock.patch.dict(os.environ, {"BACKUP_TOKEN": "x" * 30}), self.assertRaises(RuntimeError):
             backup.main()
-        self.assertGreater(len(requests), 3)
-        path = os.path.join(self.dir, "restored.colpkg")
-        with open(path, "wb") as f:
-            f.write(self.github.files[self.today])
-        self.assertEqual(backup.check(path), (3, 61))
+        with self.assertRaises(SystemExit):
+            backup.download("http://anki.example/", self.TOKEN, os.path.join(self.dir, "x"))
+        self.assertEqual(self.github.releases, {})
 
     def test_shrunken_collection_deletes_nothing(self):
         self.fill_server()

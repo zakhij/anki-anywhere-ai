@@ -13,11 +13,14 @@ Environment:
   PORT                  listening port, default 8080
   PUBLIC_HOST           public host name, e.g. my-anki.fly.dev (requests for other hosts are refused)
   CONNECTOR_PASSPHRASE  passphrase for logging in from Claude
-  SYNC_USER             "username:password" for the sync server (what the user enters in Anki)
+  SYNC_USER             "username:password" for the sync server (what the user enters in Anki). Optional: without it
+                        there is no sync server, and this server holds the only copy of the cards
+  BACKUP_TOKEN          optional key that can only export the collection, for the nightly backup
   SYNC_SERVER_PORT      local port of the sync server, default 8081 (only reachable via the proxy)
 
 Requests to /sync/... and /msync/... are passed on to the sync server, so devices use the
-connector's own address (https://<PUBLIC_HOST>/) as their sync server.
+connector's own address (https://<PUBLIC_HOST>/) as their sync server. /transfer (transfer.py) imports and
+exports the collection as a file.
 
 Safety rule: the connector's copy never replaces what is on the sync server. If the sync server asks
 for a full sync, the connector downloads; if the sync server is empty, it does nothing and reports
@@ -46,6 +49,9 @@ from anki.cards import Card  # noqa: E402
 
 import anki_bridge  # noqa: E402
 import server  # noqa: E402
+import transfer  # noqa: E402
+from anki._backend import RustBackend  # noqa: E402
+from anki.collection import ImportAnkiPackageOptions, ImportAnkiPackageRequest  # noqa: E402
 from anki_bridge import EASE_NAMES, AnkiBridge, back_text, front_text  # noqa: E402
 
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(HERE, "data")
@@ -98,6 +104,7 @@ class CloudBridge(AnkiBridge):
         self.sync_endpoint = sync_endpoint
         self.sync_user = sync_user
         self._sync_auth: Optional[Any] = None
+        self.data_dir = data_dir
         self.col = Collection(os.path.join(data_dir, "collection.anki2"))
         self.dirty_since: Optional[float] = None  # first change that is not synced yet
         self.last_change = 0.0
@@ -144,7 +151,8 @@ class CloudBridge(AnkiBridge):
         with self.lock:
             auth = self._auth()
             if not auth:
-                return "not connected: the sync server is not set up (SYNC_USER is missing)"
+                self.dirty_since = None  # nothing to hand over
+                return "not needed: this server holds the only copy of the cards"
             col = self._col()
             out = col.sync_collection(auth, sync_media=False)
             if out.required in (out.NO_CHANGES, out.NORMAL_SYNC):
@@ -209,6 +217,104 @@ class CloudBridge(AnkiBridge):
             if self.col:
                 self.col.close()
                 self.col = None
+
+    # ---- import and export (transfer.py)
+    def _sync_media(self, timeout: float = 600) -> None:
+        """The normal sync leaves out images and audio, because Claude does not use them. Get (and hand over)
+        them when the collection leaves or enters as a file."""
+        auth, col, end = self._auth(), self._col(), time.time() + timeout
+        if not auth:
+            return
+        col.sync_media(auth)
+        while col.media_sync_status().active:  # raises if the media sync failed
+            if time.time() > end:
+                raise RuntimeError("Syncing the images and audio took too long.")
+            time.sleep(0.2)
+
+    def transfer_status(self) -> Dict[str, Any]:
+        with self.lock:
+            col = self._col()
+            decks = sum(1 for d in col.decks.all_names_and_ids(skip_empty_default=True))
+            return {"cards": col.card_count(), "decks": decks if col.card_count() else 0, "sync": bool(self.sync_user)}
+
+    def export_package(self, path: str, include_media: bool = True) -> None:
+        with self.lock:
+            if self.sync_user:
+                self.sync()  # raises: rather no backup than an old one that looks new
+                if include_media:
+                    self._sync_media()
+            col = self._col()
+            try:
+                col.export_collection_package(path, include_media=include_media, legacy=False)
+            finally:
+                if col.db is None:
+                    col.reopen()
+
+    def check_replaceable(self, replace: bool) -> None:
+        with self.lock:
+            if self.sync_user:
+                raise transfer.Refused("This server syncs with your devices. To replace all cards, sync from Anki on "
+                                       "your computer and choose Upload. Single decks (.apkg) can be imported here.")
+            if self._col().card_count() and not replace:
+                raise transfer.Refused("There are already cards on this server. To replace all of them, tick the box.")
+
+    def import_collection(self, path: str, tmp: str, replace: bool = False) -> Dict[str, Any]:
+        """Replace the collection with the one in a .colpkg file. It is unpacked and checked first; the old one
+        stays in place until then, and a copy of it in before-import.colpkg."""
+        new, media = os.path.join(tmp, "collection.anki2"), os.path.join(tmp, "collection.media")
+        os.mkdir(media)
+        try:
+            RustBackend().import_collection_package(col_path=new, backup_path=path, media_folder=media,
+                                                    media_db=os.path.join(tmp, "collection.media.db2"))
+            check = Collection(new)
+            try:
+                if check.db.scalar("pragma integrity_check") != "ok":
+                    raise ValueError("damaged")
+                cards = check.card_count()
+            finally:
+                check.close()
+        except Exception as e:
+            raise transfer.Refused("Anki cannot read this file (%s). Nothing was changed." % e)
+        if not cards:
+            raise transfer.Refused("There are no cards in this file. Nothing was changed.")
+        with self.lock:
+            self.check_replaceable(replace)
+            col = self._col()
+            had_cards = col.card_count()
+            if had_cards:
+                self.export_package(os.path.join(tmp, "old.colpkg"), include_media=False)
+                os.replace(os.path.join(tmp, "old.colpkg"), os.path.join(self.data_dir, "before-import.colpkg"))
+            col.close()  # also folds the write-ahead log into the file
+            try:
+                os.replace(new, col.path)
+                target = os.path.join(self.data_dir, "collection.media")
+                for name in os.listdir(media):  # added to the old ones, so that before-import.colpkg stays complete
+                    os.replace(os.path.join(media, name), os.path.join(target, name))
+            finally:
+                self.col = Collection(os.path.join(self.data_dir, "collection.anki2"))
+            self.settings.data.pop("deck", None)
+            self.shown.clear()
+            self._save_shown()
+            self.dirty_since = None
+            return {"cards": self.col.card_count()}
+
+    def import_decks(self, path: str) -> Dict[str, Any]:
+        """Add the decks of an .apkg file. Cards that are already here keep their progress."""
+        with self.lock:
+            if self.sync_user:
+                self.sync()  # so that the import builds on what the devices have
+            col = self._col()
+            before = col.card_count()
+            try:
+                col.import_anki_package(ImportAnkiPackageRequest(package_path=path, options=ImportAnkiPackageOptions(
+                    with_scheduling=True, with_deck_configs=True)))
+            except Exception as e:
+                raise transfer.Refused("Anki cannot read this file (%s). Nothing was changed." % e)
+            self._notify(None)
+            if self.sync_user:
+                self.sync()
+                self._sync_media()
+            return {"cards_added": col.card_count() - before, "cards": col.card_count()}
 
     # ---- review flow without a window: the current card is the head of the deck's queue
     def _deck(self) -> Optional[str]:
@@ -551,7 +657,7 @@ def main() -> None:
         sync_server.wait_ready()
         log("sync server running; devices sync with https://%s/" % (host or "localhost"))
     else:
-        log("SYNC_USER is not set: no sync server, the cards on this server are not synced")
+        log("SYNC_USER is not set: no sync server, this server holds the only copy of the cards")
     bridge = CloudBridge(DATA_DIR, sync_endpoint=sync_server.endpoint if sync_server else None,
                          sync_user=sync_user if sync_server else None)
     state_path = os.path.join(DATA_DIR, "state.json")
@@ -561,6 +667,8 @@ def main() -> None:
         proxy = make_sync_proxy(sync_port, connector, bridge.device_syncs)
         for prefix in SYNC_PREFIXES:
             connector.prefix_routes[prefix] = proxy
+    connector.prefix_routes[transfer.PREFIX] = transfer.make_transfer(
+        bridge, connector, DATA_DIR, os.environ.get("BACKUP_TOKEN") or "", log)
     wanted = (os.environ.get("CONNECTOR_PASSPHRASE") or "").strip().lower()
     st = connector.state
     if wanted and st.data.get("passphrase") != wanted:  # new passphrase: sign everyone out

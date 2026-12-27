@@ -1,79 +1,59 @@
-"""Back up the collection on the sync server to the releases of a private GitHub repository.
+"""Back up the collection on the server to the releases of a private GitHub repository.
 
-Works like one more device that only ever downloads: it logs in to the sync server, fetches the whole
-collection with its media into an empty folder, and packs it into a .colpkg file that Anki can import
-(File > Import). The file is restored once as a check before it is uploaded. Old backups are thinned
+Downloads the server's export (/transfer/export): the whole collection with its media as a .colpkg file, which
+Anki and the server's import page can read. It works with and without the sync server, and its token can only
+export. The file is restored once as a check before it is uploaded. Old backups are thinned
 out: the newest 7 days, the newest of each of the last 4 weeks and of the last 12 months are kept.
 
 Run by the workflow in cloud/backup-workflow.yml.example, inside the private repository's checkout.
 Never point GH_REPO at a public repository: its releases can be downloaded by anyone (refused below).
 
 Environment:
-  SYNC_URL   address of the sync server, e.g. https://my-anki.fly.dev/
-  SYNC_USER  "username:password", as entered in Anki
-  GH_REPO    owner/name of the private repository; GH_TOKEN: a token that may write its releases
+  SERVER_URL    address of the server, e.g. https://my-anki.fly.dev/
+  BACKUP_TOKEN  the same value as the server's BACKUP_TOKEN
+  GH_REPO       owner/name of the private repository; GH_TOKEN: a token that may write its releases
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import time
-from typing import Any, Iterable, List, Set, Tuple
+from typing import Iterable, List, Set, Tuple
+from urllib.parse import urlparse
 
 from anki.collection import Collection
 from anki._backend import RustBackend
-from anki.errors import NetworkError, SyncError
 
 PREFIX = "anki-"
 DAYS, WEEKS, MONTHS = 7, 4, 12
 
 
-def download_media(col: Collection, auth: Any, timeout: float) -> None:
-    """A media sync can break off, e.g. when an answer arrives cut short. Files that arrived are kept,
-    so start again as long as each attempt gets further. Anki compares the totals at the end."""
-    end, have, stuck = time.time() + timeout, 0, 0
-    while True:
-        try:
-            col.sync_media(auth)
-            while col.media_sync_status().active:  # raises if the media sync failed
-                if time.time() > end:
-                    raise RuntimeError("Downloading the media took too long.")
-                time.sleep(0.5)
-            return
-        except (SyncError, NetworkError) as e:
-            now = len(os.listdir(col.media.dir()))
-            stuck = 0 if now > have else stuck + 1
-            print("media download interrupted after %d files (%s)" % (now, e))
-            if stuck >= 25:
-                raise
-            have = now
-            time.sleep(2)
-
-
-def download(url: str, user: str, folder: str, media_timeout: float = 1200) -> str:
-    """Download collection and media into the empty folder; returns the path of the .colpkg."""
-    name, password = user.split(":", 1)
-    col = Collection(os.path.join(folder, "collection.anki2"))
+def download(url: str, token: str, path: str, timeout: float = 600) -> None:
+    """Fetch the server's export (see transfer.py) into the file at path."""
+    u = urlparse(url)
+    if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost"):
+        sys.exit("Refused: SERVER_URL must start with https://, or the token could be read on the way.")
+    kind = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    conn = kind(u.netloc, timeout=timeout)  # http.client follows no redirects, so the token goes nowhere else
     try:
-        auth = col.sync_login(name, password, url.rstrip("/") + "/")
-        out = col.sync_collection(auth, sync_media=False)
-        # The local collection is empty and disposable: always take the server's version.
-        if out.new_endpoint:
-            auth.endpoint = out.new_endpoint
-        col.close_for_full_sync()
-        col.full_upload_or_download(auth=auth, server_usn=None, upload=False)
-        col.reopen(after_full_sync=True)
-        download_media(col, auth, media_timeout)
-        path = os.path.join(folder, "backup.colpkg")
-        col.export_collection_package(path, include_media=True, legacy=False)
-        return path
+        conn.request("GET", "/transfer/export", headers={"Authorization": "Bearer " + token})
+        r = conn.getresponse()
+        if r.status != 200:
+            raise RuntimeError("The server refused the export (%d): %s" % (r.status, r.read(500).decode(errors="replace")))
+        want, got = int(r.headers["Content-Length"]), 0
+        with open(path, "wb") as f:
+            while chunk := r.read(64 * 1024):
+                f.write(chunk)
+                got += len(chunk)
+        if got != want:
+            raise RuntimeError("The download was cut short (%d of %d bytes)." % (got, want))
     finally:
-        col.close()
+        conn.close()
 
 
 def check(path: str) -> Tuple[int, int]:
@@ -128,10 +108,11 @@ def main() -> None:
         sys.exit("Refused: the backup repository is not private.")
     today = dt.datetime.now(dt.timezone.utc).date()
     with tempfile.TemporaryDirectory() as tmp:
-        path = download(os.environ["SYNC_URL"], os.environ["SYNC_USER"], tmp)
+        path = os.path.join(tmp, "backup.colpkg")
+        download(os.environ["SERVER_URL"], os.environ["BACKUP_TOKEN"], path)
         cards, media = check(path)
         if not cards:
-            raise RuntimeError("The sync server has no cards; nothing was backed up.")
+            raise RuntimeError("The server has no cards; nothing was backed up.")
         old = backups()
         tag = PREFIX + today.isoformat()
         final = os.path.join(tmp, tag + ".colpkg")

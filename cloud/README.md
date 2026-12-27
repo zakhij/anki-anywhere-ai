@@ -29,9 +29,11 @@ seconds when Claude or one of your devices calls it; 1 GB of storage is about $0
 - AnkiWeb is not used at all: no reviewing on ankiweb.net and no AnkiWeb copy. Anki's automatic backups
   on your computer still run. Shared decks from ankiweb.net download as before.
 - Anki's messages still say "AnkiWeb" when it syncs with your server; that is normal.
+- **Import and export:** `https://<APP>.fly.dev/transfer`, with the connector passphrase. See
+  [Files in and out](#files-in-and-out).
 - Pictures and audio: your devices sync them to the server (they take space on the Fly.io volume; enlarge
   it with `flyctl volumes extend` if needed). Claude does not read them out (it says "[image]").
-- Five wrong connector passphrases or sync passwords within 15 minutes lock both for 15 minutes.
+- Five wrong connector passphrases, sync passwords or import/export keys within 15 minutes lock both for 15 minutes.
 
 ## Setup
 
@@ -45,10 +47,11 @@ git clone https://github.com/zakhij/anki-mcp && cd anki-mcp
 cloud/setup-fly.sh           # region San Jose; another one: REGION=fra cloud/setup-fly.sh
 ```
 
-The script creates the app, a 1 GB volume and two random passwords, deploys, and prints what to enter where.
-Put both passwords in your password manager.
+The script creates the app, a 1 GB volume and random passwords, deploys, and prints what to enter where.
+Put the passwords in your password manager. `CLAUDE_ONLY=1 cloud/setup-fly.sh` sets it up
+[without the sync server](#claude-only-without-the-sync-server).
 
-Then connect your devices, **computer first**:
+Then connect your devices, **computer first** (Claude only: do just step 3, then import your cards):
 
 1. **Anki on your computer:** Preferences → Syncing → *Self-hosted sync server*: enter
    `https://<APP>.fly.dev/`. If you are logged in to AnkiWeb, log out there. Press Sync, log in with
@@ -76,22 +79,57 @@ the app's current Fly configuration. To set it up (once, after the first deploy)
 
 Without these secrets the workflow only runs the tests.
 
+## Files in and out
+
+`https://<APP>.fly.dev/transfer` asks for the connector passphrase and then offers:
+
+| | File | What happens |
+|---|---|---|
+| Import everything | `.colpkg` | Fills an empty server: cards, progress, settings, images and audio, exactly as in Anki. Only without the sync server; with it, use Upload in Anki instead. |
+| Import decks | `.apkg` | Adds the decks. In Anki's export window, include scheduling information and deck presets. Cards that are already on the server keep their progress. Whether FSRS is on is a setting of the whole collection, so it is not in this file. |
+| Export | `.colpkg` | Everything, for a backup or to go back to Anki (File → Import). |
+
+If the server already has cards, a `.colpkg` replaces them only after you tick the box. The old cards are then in
+`/data/before-import.colpkg` on the volume. A file may have up to 300 MB, and the volume needs about three times its
+size free. An export also ends the chance to undo the last rating.
+
+For scripts: `GET /transfer/export`, `POST /transfer/import.colpkg` and `POST /transfer/import.apkg` with the header
+`Authorization: Bearer <passphrase>`. The optional secret `BACKUP_TOKEN` (at least 20 characters) can only export.
+
+## Claude only, without the sync server
+
+If you never open the Anki app, the sync server is not needed. Without `SYNC_USER` it does not start, and there is
+one copy of the cards instead of two. You then see your cards only through Claude or in an export, so **set up the
+[nightly backup](#nightly-backup)**.
+
+To switch an existing server over:
+
+1. Sync Anki on all your devices one last time.
+2. Download an export from `/transfer` and keep it. This step is not optional: it also fetches the images and audio,
+   which until then only the sync server has.
+3. `flyctl secrets unset SYNC_USER --app <APP>`. Your devices can no longer sync; do not review in Anki any more.
+
+To go back: download an export, open it in Anki, delete `/data/syncserver` on the server (it is out of date), set
+`SYNC_USER` again, then sync from Anki and choose **Upload**.
+
 ## Nightly backup
 
 `cloud/backup.py` keeps copies of the collection, media included, outside Fly.io: in the releases of a
-**private** GitHub repository. It signs in to the sync server like one more device and only downloads.
-Each backup is restored once as a check. It keeps the newest 7 days, 4 weeks and 12 months, so there are
-never more than 23 files. If the collection suddenly has less than half its cards, it deletes nothing
+**private** GitHub repository. It downloads the server's export with a token that can only read, so it works with and
+without the sync server. Each backup is restored once as a check. It keeps the newest 7 days, 4 weeks and 12 months,
+so there are never more than 23 files. If the collection suddenly has less than half its cards, it deletes nothing
 and the run fails, so GitHub sends you a mail.
 
 1. Create a private GitHub repository, e.g. `anki-backup`, and copy
    [`backup-workflow.yml.example`](backup-workflow.yml.example) to `.github/workflows/backup.yml` in it.
-2. In that repository, Settings → Secrets and variables → Actions, add `SYNC_URL`
-   (`https://<APP>.fly.dev/`) and `SYNC_USER` (`anki:<sync password>`, as set up above).
+2. In that repository, Settings → Secrets and variables → Actions, add `SERVER_URL`
+   (`https://<APP>.fly.dev/`) and `BACKUP_TOKEN` (printed by the setup script). If your server has none yet:
+   `echo "BACKUP_TOKEN=$(openssl rand -hex 24 | tee /dev/tty)" | flyctl secrets import --app <APP>`
 3. Actions → *Anki backup* → Run workflow, to try it.
 
 **Restore:** download the newest `.colpkg` from the repository's releases and open it in Anki on your
 computer (File → Import). It replaces the collection there. At the next sync, choose **Upload**.
+Without the sync server: import it at `/transfer` instead and tick the box.
 
 ## Moving from AnkiWeb
 
