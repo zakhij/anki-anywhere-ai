@@ -129,6 +129,23 @@ class CloudBridgeTest(unittest.TestCase):
         self.assertEqual(self.b.tool_card_info(first["card_id"])["status"], "suspended")
         self.assertEqual(self.b.tool_unsuspend_card([first["card_id"]])["unsuspended"], [first["card_id"]])
 
+    def test_cards_with_a_typed_answer(self):
+        """{{type:...}} leaves a marker in the rendered card; Claude must see the answer instead."""
+        m = self.b.col.models.copy(self.b.col.models.by_name("Cloze"))
+        m["name"] = "Typed cloze"
+        m["tmpls"][0]["qfmt"] = "{{cloze:Text}}{{type:cloze:Text}}"
+        m["tmpls"][0]["afmt"] = "{{cloze:Text}}<hr id=answer>{{type:cloze:Text}}"
+        self.b.col.models.update_dict(m)
+        self.b.tool_create_deck("Typed")
+        for note_type, fields in (("Basic (type in the answer)", {"Front": "to notice", "Back": "s&#x27;apercevoir"}),
+                                  ("Typed cloze", {"Text": "Il faut que je {{c1::sois}} {{c2::là}}"})):
+            self.assertEqual(self.b.tool_add_note("Typed", note_type, fields)["status"], "added")
+        found = {(c["front"], c["back"]) for c in self.b.tool_search_cards("deck:Typed")["cards"]}
+        self.assertEqual(found, {("to notice", "s'apercevoir"), ("Il faut que je [...] là", "sois"),
+                                 ("Il faut que je sois [...]", "là")})
+        card = self.b.tool_start_review("Typed")["card"]
+        self.assertEqual((card["front"], card["back"]), ("to notice", "s'apercevoir"))
+
     def test_restart_keeps_review_and_data(self):
         first = self.b.tool_start_review("Test::Sub")["card"]
         self.b.shutdown()
@@ -402,7 +419,7 @@ class SyncServerTest(unittest.TestCase):
         self.sync.wait_ready()
         self.b = cloud_app.CloudBridge(os.path.join(self.dir, "connector"), self.sync.endpoint, self.USER)
         self.connector = server.ConnectorServer(self.b, os.path.join(self.dir, "state.json"), free_port())
-        proxy = cloud_app.make_sync_proxy(self.sync.port, self.connector)
+        proxy = cloud_app.make_sync_proxy(self.sync.port, self.connector, self.b.device_syncs)
         for prefix in cloud_app.SYNC_PREFIXES:
             self.connector.prefix_routes[prefix] = proxy
         self.connector.start()
@@ -486,6 +503,15 @@ class SyncServerTest(unittest.TestCase):
         self.b.tool_list_decks()
         self.assertTrue(self.b.tool_undo_last_rating().get("undone"))
         self.assertEqual(self.b.tool_card_info(card["card_id"])["reviews"], 0)
+
+    def test_device_gets_recent_ratings_without_waiting(self):
+        self.device_sync(upload_if_needed=True)
+        self.b.tool_sync()
+        card = self.b.tool_start_review("Spanish")["card"]
+        self.b.tool_rate_card(3, card_id=card["card_id"])
+        self.assertIsNotNone(self.b.dirty_since)  # not synced yet, and the review has not ended
+        self.device_sync()
+        self.assertEqual(self.device.db.scalar("select count() from revlog where cid=?", card["card_id"]), 1)
 
     def test_background_sync_waits_for_the_last_change(self):
         self.b._notify(None)

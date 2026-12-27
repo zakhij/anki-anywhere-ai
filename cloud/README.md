@@ -16,9 +16,11 @@ seconds when Claude or one of your devices calls it; 1 GB of storage is about $0
 
 - Your devices sync with `https://<APP>.fly.dev/` (same address as the connector; Fly.io provides HTTPS).
 - The connector's copy syncs with the sync server when you start a review or list your decks, about
-  5 minutes after the last change, when a review ends, and before the server stops.
-- A sync clears Anki's undo history. Claude can take back a rating or a deletion until the next sync, so
-  end the review (or ask Claude to sync) when you want to go on in Anki right away.
+  5 minutes after the last change, when a review ends, when one of your devices syncs, and before the server
+  stops.
+- A sync clears Anki's undo history: Claude can take back a rating or a deletion until the next sync.
+- Sync Anki on your computer **before** you change a note type or a card template there. Such a change makes
+  Anki ask for a full sync, and choosing Upload replaces the server's collection, reviews included.
 - Anki's day changes on the server's clock. Set `TZ` in `fly.toml` to your time zone; without it the
   server uses UTC and tomorrow's cards appear at the wrong hour.
 - The connector **never uploads a whole collection**. If the sync server asks for a full sync, the
@@ -37,20 +39,14 @@ You need: a Fly.io account with a card, Claude with custom connectors, and Anki 
 devices (AnkiMobile and AnkiDroid: a current version).
 
 ```bash
-curl -L https://fly.io/install.sh | sh          # installs flyctl to ~/.fly/bin
-~/.fly/bin/flyctl auth login
+brew install flyctl          # or: curl -L https://fly.io/install.sh | sh
+flyctl auth login
 git clone https://github.com/zakhij/anki-mcp && cd anki-mcp
-APP=anki-mcp-$RANDOM
-sed "s/CHANGE-ME/$APP/" cloud/fly.toml.example > fly.toml
-sed -i.bak "s/^\[env\]/[env]\n  PUBLIC_HOST = \"$APP.fly.dev\"/" fly.toml && rm fly.toml.bak
-~/.fly/bin/flyctl apps create $APP
-~/.fly/bin/flyctl volumes create anki_data --app $APP --region fra --size 1 --yes
-SYNC_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=')
-echo "Sync server: https://$APP.fly.dev/   user: anki   password: $SYNC_PASSWORD"   # write this down
-~/.fly/bin/flyctl secrets set --app $APP --stage CONNECTOR_PASSPHRASE="choose-a-long-random-passphrase" \
-  SYNC_USER="anki:$SYNC_PASSWORD"
-~/.fly/bin/flyctl deploy --remote-only --ha=false
+cloud/setup-fly.sh           # region San Jose; another one: REGION=fra cloud/setup-fly.sh
 ```
+
+The script creates the app, a 1 GB volume and two random passwords, deploys, and prints what to enter where.
+Put both passwords in your password manager.
 
 Then connect your devices, **computer first**:
 
@@ -64,8 +60,8 @@ Then connect your devices, **computer first**:
 3. **Claude:** Settings → Connectors → Add custom connector, URL `https://<APP>.fly.dev/mcp`, then
    Connect and enter the connector passphrase.
 
-Update later with `~/.fly/bin/flyctl deploy --remote-only` from the repository. Logs:
-`~/.fly/bin/flyctl logs --app <APP>`.
+Update later with `flyctl deploy --remote-only --ha=false` from the repository. Logs:
+`flyctl logs --app <APP>`.
 
 ### Updates with GitHub Actions
 
@@ -73,7 +69,7 @@ Update later with `~/.fly/bin/flyctl deploy --remote-only` from the repository. 
 the app's current Fly configuration. To set it up (once, after the first deploy):
 
 1. Create a token that can only manage this app, valid for one year:
-   `~/.fly/bin/flyctl tokens create deploy --app <APP> --name github-actions --expiry 8760h`
+   `flyctl tokens create deploy --app <APP> --name github-actions --expiry 8760h`
 2. In the GitHub repository, Settings → Secrets and variables → Actions → New repository secret:
    `FLY_API_TOKEN` (the whole output, including `FlyV1`) and `FLY_APP` (the app's name).
 3. Actions → *Deploy cloud version* → Run workflow.
@@ -101,15 +97,15 @@ computer (File → Import). It replaces the collection there. At the next sync, 
 
 If your server was set up with the old `/ankiweb` page, it still syncs with AnkiWeb until you update it.
 
-1. **Stop it syncing with AnkiWeb now**, before anything else: `~/.fly/bin/flyctl scale count 0 --app <APP>`.
+1. **Stop it syncing with AnkiWeb now**, before anything else: `flyctl scale count 0 --app <APP>`.
 2. **Sync Anki on your computer** with AnkiWeb one last time (the official app may do that), so it has
    everything, including reviews you did with Claude.
 3. **Update** from the repository: `git pull`, then set the sync password and deploy:
    ```bash
    SYNC_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=')
    echo "user: anki   password: $SYNC_PASSWORD"   # write this down
-   ~/.fly/bin/flyctl secrets set --app <APP> --stage SYNC_USER="anki:$SYNC_PASSWORD"
-   ~/.fly/bin/flyctl deploy --remote-only --ha=false
+   flyctl secrets set --app <APP> --stage SYNC_USER="anki:$SYNC_PASSWORD"
+   flyctl deploy --remote-only --ha=false
    ```
    On start, the new version deletes the AnkiWeb access key the old one stored. Your connector login in
    Claude keeps working.

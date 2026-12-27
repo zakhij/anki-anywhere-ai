@@ -49,6 +49,28 @@ def split_back(answer_html: str) -> str:
     return parts[1] if len(parts) == 2 else (answer_html or "")
 
 
+# {{type:Field}} in a template. Anki's own windows replace this marker with the input box (front) and with the
+# comparison to the typed answer (back); card.question()/answer() still contain it.
+_TYPE_ANSWER = re.compile(r"\[\[type:(.+?)\]\]")
+
+
+def front_text(card: Any) -> str:
+    return html_to_text(_TYPE_ANSWER.sub("", card.question()))
+
+
+def back_text(card: Any) -> str:
+    def expected(m: Any) -> str:
+        *filters, name = m.group(1).split(":")
+        note = card.note()
+        if name not in note:
+            return ""
+        if "cloze" in filters:
+            return card.col.extract_cloze_for_typing(note[name], card.ord + 1)
+        return note[name]
+
+    return html_to_text(_TYPE_ANSWER.sub(expected, split_back(card.answer())))
+
+
 # ---------------------------------------------------------------- bridge
 
 
@@ -145,8 +167,8 @@ class AnkiBridge:
             "fields": self._field_names(card),
             "deck": col.decks.name(card.odid or card.did),
             "note_type": note_type,
-            "front": html_to_text(card.question()),
-            "back": html_to_text(split_back(card.answer())),
+            "front": front_text(card),
+            "back": back_text(card),
             "buttons": {"%d %s" % (e, EASE_NAMES.get(e, "?")): _ISOLATE.sub("", intervals[e] or "") for e in eases},
         }
 
@@ -290,7 +312,7 @@ class AnkiBridge:
                 else:
                     out = sched.bury_notes([card.nid]) if whole_note else sched.bury_cards([card.id], manual=True)
                 self._notify(out)
-                return {"card_id": card.id, "front": html_to_text(card.question())}
+                return {"card_id": card.id, "front": front_text(card)}
             fn = getattr(r, "%s_current_%s" % (kind, "note" if whole_note else "card"), None)
             if fn is None:
                 return {"error": "This Anki version cannot %s cards from the review screen." % kind}
@@ -341,8 +363,8 @@ class AnkiBridge:
                     "card_id": c.id,
                     "note_id": c.nid,
                     "deck": col.decks.name(c.odid or c.did),
-                    "front": html_to_text(c.question())[:500],
-                    "back": html_to_text(split_back(c.answer()))[:500],
+                    "front": front_text(c)[:500],
+                    "back": back_text(c)[:500],
                     "status": status.get(c.queue, "learning" if c.queue in (1, 3) else "review"),
                 })
             return {"query": q, "total": len(ids), "shown": len(cards), "cards": cards}
@@ -664,7 +686,7 @@ class AnkiBridge:
                 return {"error": "No card with this card_id."}
             out: Dict[str, Any] = {
                 "card_id": card.id, "note_id": card.nid, "deck": col.decks.name(card.odid or card.did),
-                "front": html_to_text(card.question())[:300], "status": self._status(card),
+                "front": front_text(card)[:300], "status": self._status(card),
                 "interval_days": card.ivl if card.ivl > 0 else 0, "reviews": card.reps, "lapses": card.lapses,
             }
             try:

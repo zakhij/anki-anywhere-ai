@@ -1,6 +1,6 @@
-# Copy to fly.toml in the repository root, set `app` and add PUBLIC_HOST (see cloud/README.md).
+# cloud/setup-fly.sh fills this in. By hand: copy to fly.toml in the repository root and replace CHANGE-ME twice.
 app = "CHANGE-ME"
-primary_region = "fra"
+primary_region = "sjc"
 kill_signal = "SIGINT"
 kill_timeout = 30          # time for the final sync when the machine stops
 
@@ -8,6 +8,7 @@ kill_timeout = 30          # time for the final sync when the machine stops
   dockerfile = "cloud/Dockerfile"
 
 [env]
+  PUBLIC_HOST = "CHANGE-ME.fly.dev"
   DATA_DIR = "/data"
   PORT = "8080"
   TZ = "America/Los_Angeles"   # your time zone: decides when Anki's day changes

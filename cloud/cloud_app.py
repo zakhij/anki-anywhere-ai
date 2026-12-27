@@ -46,7 +46,7 @@ from anki.cards import Card  # noqa: E402
 
 import anki_bridge  # noqa: E402
 import server  # noqa: E402
-from anki_bridge import EASE_NAMES, AnkiBridge, html_to_text, split_back  # noqa: E402
+from anki_bridge import EASE_NAMES, AnkiBridge, back_text, front_text  # noqa: E402
 
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(HERE, "data")
 # Seconds after the last change before syncing in the background. A sync clears Anki's undo history, so this
@@ -179,6 +179,15 @@ class CloudBridge(AnkiBridge):
             except Exception as e:
                 log("sync failed: %r" % (e,))
 
+    def device_syncs(self) -> None:
+        """A device starts a sync: hand over what Claude changed first, so the device gets it now and not only
+        after SYNC_DELAY."""
+        if self.dirty_since:
+            try:
+                self.sync()
+            except Exception as e:
+                log("sync before a device's sync failed: %r" % (e,))
+
     def _sync_loop(self) -> None:
         while not self.stopping:
             time.sleep(2)
@@ -240,8 +249,8 @@ class CloudBridge(AnkiBridge):
             "fields": self._field_names(card),
             "deck": col.decks.name(card.odid or card.did),
             "note_type": note_type,
-            "front": html_to_text(card.question()),
-            "back": html_to_text(split_back(card.answer())),
+            "front": front_text(card),
+            "back": back_text(card),
             "buttons": {"%d %s" % (i + 1, EASE_NAMES[i + 1]): anki_bridge._ISOLATE.sub("", labels[i] or "")
                         for i in range(min(4, len(labels)))},
         }
@@ -332,7 +341,7 @@ class CloudBridge(AnkiBridge):
                 sched.bury_notes([card.nid]) if whole_note else sched.bury_cards([card.id], manual=True)
             self._notify(None)
             done = "suspended" if kind == "suspend" else "buried"
-            out: Dict[str, Any] = {done: {"card_id": card.id, "front": html_to_text(card.question()),
+            out: Dict[str, Any] = {done: {"card_id": card.id, "front": front_text(card),
                                           "scope": "whole note" if whole_note else "card"}}
             nxt = self._current()
             if nxt is None:
@@ -429,11 +438,12 @@ def _read_chunks(f: Any):
         yield data
 
 
-def make_sync_proxy(port: int, connector: server.ConnectorServer):
+def make_sync_proxy(port: int, connector: server.ConnectorServer, on_device_sync: Optional[Any] = None):
     """Handler that streams /sync/... and /msync/... requests to the local sync server.
 
     Wrong logins (/sync/hostKey answered with 403) count towards the connector's lockout: after 5
-    wrong passphrases or sync passwords in 15 minutes, both are refused for a while."""
+    wrong passphrases or sync passwords in 15 minutes, both are refused for a while.
+    on_device_sync: called before the first request of a device's collection sync (/sync/meta) is passed on."""
 
     def proxy(h: Any) -> None:
         keep = not h.close_connection  # what the client asked for
@@ -448,6 +458,8 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
         login = path.endswith("/hostKey")
         if login and connector.too_many_failures():
             return h.send(429, {"error": "too many wrong attempts; try again in 15 minutes"})
+        if on_device_sync and path == "/sync/meta":
+            on_device_sync()
         up = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
         try:
             up.putrequest(h.command, h.path, skip_host=True, skip_accept_encoding=True)
@@ -457,21 +469,33 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
                     up.putheader(k, v)
             up.putheader("Transfer-Encoding" if chunked else "Content-Length", "chunked" if chunked else str(n))
             up.endheaders()
+            answered_early = False
+
+            def forward(data: bytes) -> None:
+                # The sync server may refuse a request before it has read all of it, and close. Then only read
+                # the rest from the client, and pass on the server's answer instead of a 502.
+                nonlocal answered_early
+                if not answered_early:
+                    try:
+                        up.send(data)
+                    except (BrokenPipeError, ConnectionResetError):
+                        answered_early = True
+
             if chunked:
                 total = 0
                 for chunk in _read_chunks(h.rfile):
                     total += len(chunk)
                     if total > MAX_SYNC_BODY:
                         raise ValueError("body too large")
-                    up.send(b"%x\r\n%s\r\n" % (len(chunk), chunk))
-                up.send(b"0\r\n\r\n")
+                    forward(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                forward(b"0\r\n\r\n")
             else:
                 left = n
                 while left:
                     chunk = h.rfile.read(min(left, 64 * 1024))
                     if not chunk:
                         raise ConnectionError("client closed the connection")
-                    up.send(chunk)
+                    forward(chunk)
                     left -= len(chunk)
             resp = up.getresponse()
         except Exception as e:
@@ -534,7 +558,7 @@ def main() -> None:
     connector = server.ConnectorServer(bridge, state_path, port, log=log, bind="0.0.0.0",
                                        allowed_hosts=(host,) if host else ())
     if sync_server:
-        proxy = make_sync_proxy(sync_port, connector)
+        proxy = make_sync_proxy(sync_port, connector, bridge.device_syncs)
         for prefix in SYNC_PREFIXES:
             connector.prefix_routes[prefix] = proxy
     wanted = (os.environ.get("CONNECTOR_PASSPHRASE") or "").strip().lower()
