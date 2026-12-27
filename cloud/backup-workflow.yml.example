@@ -22,7 +22,7 @@ jobs:
           repository: zakhij/anki-mcp
           # Fixed to a reviewed commit: this job can read all your cards. Change it only after reading
           # what changed in cloud/backup.py.
-          ref: 88188d0249e8a443ad1a47decf6d86f863a11ec7
+          ref: 25585e75b8cd55b99017be8a07514d4153687b12
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
