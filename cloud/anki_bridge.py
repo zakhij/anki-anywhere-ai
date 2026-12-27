@@ -10,10 +10,7 @@ from bisect import bisect_right
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-try:
-    from . import study_settings  # inside Anki, as part of the add-on package
-except ImportError:
-    import study_settings  # cloud version and tests
+import study_settings
 
 EASE_NAMES = {1: "Again", 2: "Hard", 3: "Good", 4: "Easy"}
 

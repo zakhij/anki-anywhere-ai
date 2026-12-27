@@ -256,7 +256,7 @@ def schema(table: Iterable[Setting], example: str) -> Dict[str, Any]:
 def markdown() -> str:
     out: List[str] = []
     for title, table in (("`set_deck_options`", DECK_OPTIONS), ("`set_preferences`", PREFERENCES)):
-        out += ["#### " + title, "", "| Group | Key | Allowed | Meaning | Applies to | `confirm` |",
+        out += ["### " + title, "", "| Group | Key | Allowed | Meaning | Applies to | `confirm` |",
                 "|---|---|---|---|---|---|"]
         for s in table:
             scope = ("this computer" if s.section == "desktop" else COLLECTION if s.section else s.scope)
@@ -638,7 +638,7 @@ def write_preferences(col: Any, settings: Any, confirm: Any = False, pm: Any = N
         desktop = [k for k in missing if PREF_BY_KEY[k].section == "desktop"]
         raise Refused("%s: %s. Nothing was changed." % (
             ", ".join(desktop or missing),
-            "stored in the Anki app on the computer, not in the collection, so only the add-on can change it"
+            "stored in the Anki app on the computer, not in the collection, so it can only be changed there"
             if desktop and pm is None else "this Anki version does not have this preference"))
     changed = []
     for k, v in values.items():

@@ -1,7 +1,6 @@
-# Claude Connector – cloud version (Fly.io)
+# Setup and operation (Fly.io)
 
-The same connector as the [Anki add-on](../anki-addon/README.md), but running on a small server, so your
-computer does not have to be on. The server keeps its own copy of your collection and runs **Anki's own
+The connector runs on a small server, so your computer does not have to be on. The server keeps its own copy of your collection and runs **Anki's own
 sync server** next to the connector. You point Anki on your computer and phone at that sync server instead
 of AnkiWeb, so all your devices and Claude see the same cards.
 

@@ -23,10 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
-try:
-    from . import study_settings  # inside Anki, as part of the add-on package
-except ImportError:
-    import study_settings  # cloud version and tests
+import study_settings
 
 VERSION = "1.7.0"
 SCOPE = "anki"
@@ -289,7 +286,7 @@ class ConnectorServer:
         self.bind = bind
         self.allowed_hosts = tuple(h.lower() for h in allowed_hosts)
         self.extra_routes = extra_routes or {}
-        self.passphrase_hint = "The passphrase is shown in Anki under Tools \u2192 Claude Connector."
+        self.passphrase_hint = "Use the connector passphrase you saved when you set up this server."
         # path prefix -> handler(request); called before the body is read, so it may stream large bodies
         self.prefix_routes: Dict[str, Callable[[Any], None]] = {}
         self.bridge = bridge

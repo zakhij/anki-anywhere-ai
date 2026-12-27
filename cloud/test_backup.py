@@ -12,7 +12,6 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "anki-addon", "claude_connector"))
 sys.path.insert(0, HERE)
 import backup  # noqa: E402
 import cloud_app  # noqa: E402

@@ -1,7 +1,6 @@
 # Original self-hosted setup (retired)
 
-> Retired on 1 Dec 2026 in favour of the [add-on](../anki-addon/README.md) and the
-> [cloud version](../cloud/README.md). Kept for reference; the code is in `src/` and `deploy/`.
+> Retired on 1 Dec 2026 in favour of the [cloud version](../cloud/README.md). Kept for reference; the code is in `src/` and `deploy/`.
 
 A self-hosted remote MCP server that lets Claude quiz you on your Anki cards, including in voice chat
 on your phone. It wraps [AnkiConnect](https://ankiweb.net/shared/info/2055492159) on the laptop and is

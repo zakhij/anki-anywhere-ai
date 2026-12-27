@@ -5,8 +5,9 @@ user's devices through Anki's own sync server (`python -m anki.syncserver`), whi
 connector on the same machine; the user points Anki desktop and the phone apps at it instead of
 AnkiWeb. This server never talks to AnkiWeb: AnkiWeb's terms allow only the official clients.
 
-The MCP/OAuth server and most tools are shared with the add-on (server.py, anki_bridge.py, study_settings.py); only the
-review flow (no Anki window here), the sync server and syncing are specific to this file.
+The MCP/OAuth server is in server.py, most tools are in anki_bridge.py and study_settings.py. They come from an Anki
+add-on, so parts of anki_bridge.py expect Anki's window; this file replaces those with a review flow without a window,
+and adds the sync server and syncing.
 
 Environment:
   DATA_DIR              where the collection and state live (a persistent volume), default ./data
@@ -665,7 +666,6 @@ def main() -> None:
     state_path = os.path.join(DATA_DIR, "state.json")
     connector = server.ConnectorServer(bridge, state_path, port, log=log, bind="0.0.0.0",
                                        allowed_hosts=(host,) if host else ())
-    connector.passphrase_hint = "Use the connector passphrase you saved when you set up this server."
     if sync_server:
         proxy = make_sync_proxy(sync_port, connector, bridge.device_syncs)
         for prefix in SYNC_PREFIXES:

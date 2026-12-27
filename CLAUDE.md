@@ -1,7 +1,9 @@
 # anki-mcp
 
-Three ways to run the connector: the Anki add-on (`anki-addon/`), the original self-hosted server
-(`src/`, retired, see docs/legacy-self-hosted.md), and the cloud version (`cloud/`, runs on Fly.io with its own collection and its own Anki sync server; it must never sync with AnkiWeb, whose terms allow only official clients).
+An MCP server for Anki that runs on Fly.io (`cloud/`) with its own collection and, optionally, its own Anki sync
+server. It must never sync with AnkiWeb, whose terms allow only official clients. `src/` and `deploy/` are the original
+project's retired first version (docs/legacy-self-hosted.md). `main` is deployed by hand with the *Deploy cloud version*
+workflow. The nightly backup in zakhij/anki-backup runs `cloud/backup.py` from a pinned commit.
 
 ## Hard rule: never touch Anki's live collection
 
@@ -12,7 +14,7 @@ While Anki desktop is running, never open `~/Library/Application Support/Anki2/<
 - no second `anki.collection.Collection(...)` on it
 - no other SQLite tool, and no copying the file while Anki has it open
 
-Read and change cards only through AnkiConnect (`localhost:8765`) or the add-on's `AnkiBridge`.
+Read and change cards only through AnkiConnect (`localhost:8765`) or this server's tools.
 
 Reason: Anki opens the collection with `locking_mode=exclusive` + WAL and keeps the WAL index in
 memory, not in `-shm`. A second process cannot coordinate with it. One `sqlite3 ".backup"` run

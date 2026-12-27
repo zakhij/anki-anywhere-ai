@@ -39,9 +39,7 @@ jobs:
           python-version: "3.13"
       - run: pip install -r cloud/requirements.txt
       - name: Tests (a failure stops the deploy)
-        run: |
-          python -m unittest discover -s cloud
-          python -m unittest discover -s anki-addon/tests
+        run: python -m unittest discover -s cloud
       - name: Check for the secrets
         id: secrets
         env:

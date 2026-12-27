@@ -1,6 +1,6 @@
-"""Review tools of the add-on on a fresh collection in a temp folder (never a real one), with a small
+"""Review tools of anki_bridge.py on a fresh collection in a temp folder (never a real one), with a small
 stand-in for Anki's review window. Skipped when the anki package is not installed.
-Run: uv run --python 3.13 --with anki==26.9.5 python -m unittest discover -s anki-addon/tests"""
+Run: uv run --python 3.13 --with-requirements cloud/requirements.txt python -m unittest discover -s cloud"""
 
 import os
 import shutil
@@ -10,7 +10,7 @@ import time
 import types
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "claude_connector"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import anki_bridge  # noqa: E402
 
 try:

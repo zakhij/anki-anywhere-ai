@@ -1,6 +1,6 @@
 """Deck options and preferences on a fresh collection in a temp folder (never a real one).
 Skipped when the anki package is not installed.
-Run: uv run --python 3.13 --with anki==26.9.5 python -m unittest discover -s anki-addon/tests"""
+Run: uv run --python 3.13 --with-requirements cloud/requirements.txt python -m unittest discover -s cloud"""
 
 import json
 import os
@@ -15,7 +15,7 @@ from test_review import Collection, FakeMainWindow, anki_bridge  # noqa: E402
 import server  # noqa: E402
 import study_settings as st  # noqa: E402
 
-README = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "README.md")
+DOC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "tools.md")
 CONFIRM_KEYS = {"fsrs", "fsrs_parameters", "new_card_insertion_order", "reschedule_cards_on_change"}
 WIDE_KEYS = {"new_cards_ignore_review_limit", "limits_start_from_top", "fsrs", "fsrs_health_check",
              "reschedule_cards_on_change", "custom_scheduling"}
@@ -26,10 +26,10 @@ PARAMS = [0.4, 1.2, 3.1, 15.6, 7.2, 0.53, 1.0, 0.005, 1.5, 0.12, 1.0, 1.9, 0.11,
 class DocumentationTest(unittest.TestCase):
     """Needs no Anki."""
 
-    def test_readme_has_the_current_table(self):
-        with open(README, encoding="utf-8") as f:
+    def test_docs_have_the_current_table(self):
+        with open(DOC, encoding="utf-8") as f:
             text = f.read()
-        self.assertIn(st.markdown().strip(), text, "run study_settings.py and paste its output into README.md")
+        self.assertIn(st.markdown().strip(), text, "run study_settings.py and paste its output into docs/tools.md")
 
     def test_tools_describe_every_setting(self):
         tools = {t["name"]: t for t in server.TOOLS}

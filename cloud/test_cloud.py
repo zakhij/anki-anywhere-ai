@@ -12,7 +12,6 @@ import unittest
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "anki-addon", "claude_connector"))
 sys.path.insert(0, HERE)
 import cloud_app  # noqa: E402
 
@@ -174,7 +173,7 @@ class CloudBridgeTest(unittest.TestCase):
         # kept in the desktop app, so the cloud version neither shows nor accepts them
         self.assertNotIn("answer_keys", p)
         r = self.b.tool_set_preferences({"timebox_minutes": 30, "spacebar_rates_card": False})
-        self.assertIn("only the add-on", r["error"])
+        self.assertIn("only be changed there", r["error"])
         self.assertEqual(self.b.tool_get_study_settings()["preferences"]["timebox_minutes"], 20)
 
     def test_answer_time_is_limited_by_the_deck_option(self):
