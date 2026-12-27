@@ -665,6 +665,7 @@ def main() -> None:
     state_path = os.path.join(DATA_DIR, "state.json")
     connector = server.ConnectorServer(bridge, state_path, port, log=log, bind="0.0.0.0",
                                        allowed_hosts=(host,) if host else ())
+    connector.passphrase_hint = "Use the connector passphrase you saved when you set up this server."
     if sync_server:
         proxy = make_sync_proxy(sync_port, connector, bridge.device_syncs)
         for prefix in SYNC_PREFIXES:

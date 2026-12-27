@@ -62,6 +62,9 @@ Then connect your devices, **computer first** (Claude only: do just step 3, then
    choose **Download**.
 3. **Claude:** Settings → Connectors → Add custom connector, URL `https://<APP>.fly.dev/mcp`, then
    Connect and enter the connector passphrase.
+4. **Other MCP apps** (ChatGPT, Cursor, Claude Code and so on), if you like: add the same URL there. The login page
+   shows which app asks and where the access goes; enter the passphrase only if that is the app you are connecting.
+   The review instructions come with the server, but skills made for Claude do not.
 
 Update later with `flyctl deploy --remote-only --ha=false` from the repository. Logs:
 `flyctl logs --app <APP>`.

@@ -13,13 +13,15 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import threading
 import time
+import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 try:
     from . import study_settings  # inside Anki, as part of the add-on package
@@ -33,8 +35,8 @@ REFRESH_TTL = 90 * 24 * 60 * 60
 CODE_TTL = 5 * 60
 PENDING_TTL = 10 * 60
 MAX_BODY = 64 * 1024
-MAX_CLIENTS = 20
-ALLOWED_REDIRECTS = {
+MAX_CLIENTS = 20  # registered but not connected
+CLAUDE_REDIRECTS = {
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",
 }
@@ -72,6 +74,43 @@ For voice: no formatting, read lists as flowing speech, keep it short.
 
 def _h(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _is_loopback(url: str) -> bool:
+    u = urlsplit(url)
+    return u.scheme == "http" and u.hostname in ("127.0.0.1", "::1", "localhost")
+
+
+def redirect_ok(url: Any) -> bool:
+    """May an app ask to be sent back here? https, this computer (desktop and command-line apps), or the app's own link
+    type such as cursor://. Anybody may register, so the login page shows the address and the user decides."""
+    if not isinstance(url, str) or len(url) > 500 or not re.fullmatch(r"[!-~]+", url) or re.search(r'[\\"<>#]', url):
+        return False
+    try:
+        u = urlsplit(url)
+        u.port  # raises on nonsense
+    except ValueError:
+        return False
+    if "@" in u.netloc or not u.hostname or "://" not in url:
+        return False
+    if u.scheme == "http":
+        return _is_loopback(url)
+    return u.scheme not in ("javascript", "data", "vbscript", "file", "blob", "about", "ftp", "ws", "wss", "view-source")
+
+
+def redirect_matches(asked: str, registered: List[str]) -> bool:
+    """Exactly as registered; only on this computer the port may differ, as apps take a free one (RFC 8252, 7.3)."""
+    if asked in registered:
+        return True
+    if not redirect_ok(asked) or not _is_loopback(asked):
+        return False
+    a = urlsplit(asked)
+    return any(_is_loopback(r) and (a.hostname, a.path, a.query) == (urlsplit(r).hostname, urlsplit(r).path, urlsplit(r).query)
+               for r in registered)
+
+
+def redirect_with(url: str, params: Dict[str, Optional[str]]) -> str:
+    return url + ("&" if "?" in url else "?") + urlencode({k: v for k, v in params.items() if v})
 
 
 def new_passphrase() -> str:
@@ -250,6 +289,7 @@ class ConnectorServer:
         self.bind = bind
         self.allowed_hosts = tuple(h.lower() for h in allowed_hosts)
         self.extra_routes = extra_routes or {}
+        self.passphrase_hint = "The passphrase is shown in Anki under Tools \u2192 Claude Connector."
         # path prefix -> handler(request); called before the body is read, so it may stream large bodies
         self.prefix_routes: Dict[str, Callable[[Any], None]] = {}
         self.bridge = bridge
@@ -453,17 +493,22 @@ class _Handler(BaseHTTPRequestHandler):
             meta = json.loads(self.body() or b"{}")
         except json.JSONDecodeError:
             return self.oauth_error("invalid_client_metadata", "body must be JSON")
-        uris = meta.get("redirect_uris") or []
-        if not uris or not set(uris) <= ALLOWED_REDIRECTS:
-            return self.oauth_error("invalid_redirect_uri", "This server only accepts Claude as a client.")
+        if not isinstance(meta, dict):
+            return self.oauth_error("invalid_client_metadata", "body must be a JSON object")
+        uris = meta.get("redirect_uris")
+        if not isinstance(uris, list) or not 1 <= len(uris) <= 10 or not all(redirect_ok(u) for u in uris):
+            return self.oauth_error("invalid_redirect_uri",
+                                    "redirect_uris must be https, http on localhost, or the app's own link type")
         method = meta.get("token_endpoint_auth_method") or "client_secret_post"
         if method not in ("client_secret_post", "client_secret_basic", "none"):
             return self.oauth_error("invalid_client_metadata", "unsupported token_endpoint_auth_method")
         st = self.connector.state
         with st.lock:
-            if len(st.data["clients"]) >= MAX_CLIENTS:  # oldest out
-                oldest = min(st.data["clients"], key=lambda k: st.data["clients"][k]["client_id_issued_at"])
-                del st.data["clients"][oldest]
+            # Anybody may register, so only apps that never got the passphrase (or whose login expired) make room.
+            connected = {r["client_id"] for r in st.data["refresh"].values() if r["expires_at"] > time.time()}
+            waiting = sorted((v["client_id_issued_at"], k) for k, v in st.data["clients"].items() if k not in connected)
+            for _, old in waiting[:max(0, len(waiting) - MAX_CLIENTS + 1)]:
+                del st.data["clients"][old]
             client = {
                 "client_id": str(uuid.uuid4()),
                 "client_id_issued_at": int(time.time()),
@@ -471,7 +516,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "token_endpoint_auth_method": method,
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
-                "client_name": str(meta.get("client_name") or "")[:100],
+                "client_name": _clean_name(meta.get("client_name")),
                 "scope": SCOPE,
             }
             if method != "none":
@@ -485,12 +530,14 @@ class _Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
         client = self.connector._client(q.get("client_id", ""))
         redirect = q.get("redirect_uri") or (client["redirect_uris"][0] if client and len(client["redirect_uris"]) == 1 else "")
-        if not client or redirect not in client["redirect_uris"]:
-            return self.send(400, _page("Unknown client or redirect address."), "text/html")
+        if not client or not redirect_matches(redirect, client["redirect_uris"]):
+            return self._send_page(400, "Unknown app or return address. Please start the connection in the app again.")
 
         def back(error: str) -> None:
-            loc = redirect + "?" + urlencode({k: v for k, v in {"error": error, "state": q.get("state")}.items() if v})
-            self.send(302, headers={"Location": loc})
+            if redirect not in CLAUDE_REDIRECTS and not _is_loopback(redirect):
+                # never send a visitor on to an address that nobody has approved yet
+                return self._send_page(400, "The app sent an incomplete request (%s)." % error)
+            self.send(302, headers={"Location": redirect_with(redirect, {"error": error, "state": q.get("state")})})
 
         if q.get("response_type") != "code":
             return back("unsupported_response_type")
@@ -503,25 +550,35 @@ class _Handler(BaseHTTPRequestHandler):
         c.pending[req] = {"client_id": client["client_id"], "redirect_uri": redirect, "state": q.get("state"),
                           "code_challenge": q["code_challenge"], "resource": q.get("resource"),
                           "expires_at": now + PENDING_TTL}
-        self.send(200, _page(form=req), "text/html")
+        self._send_page(200, req=req)
+
+    def _send_page(self, status: int, message: str = "", req: str = "") -> None:
+        """The login page; with req, it says which app asks and where the access goes."""
+        c = self.connector
+        p = c.pending.get(req)
+        client = c._client(p["client_id"]) if p else None
+        page = _page(message, req, client.get("client_name", ""), p["redirect_uri"], c.passphrase_hint) \
+            if p and client else _page(message)
+        # not inside another site's page, where the warning could be covered up
+        self.send(status, page, "text/html", {"Content-Security-Policy": "frame-ancestors 'none'",
+                                              "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
 
     def login(self) -> None:
         form = {k: v[0] for k, v in parse_qs(self.body().decode()).items()}
         c = self.connector
         p = c.pending.get(form.get("req", ""))
         if not p or p["expires_at"] < time.time():
-            return self.send(400, _page("This link has expired. Please start the connection in Claude again."), "text/html")
+            return self._send_page(400, "This link has expired. Please start the connection in the app again.")
         if c.too_many_failures():
-            return self.send(429, _page("Too many failed attempts. Please wait 15 minutes."), "text/html")
+            return self._send_page(429, "Too many failed attempts. Please wait 15 minutes.")
         given = form.get("passphrase", "").strip().lower()
         if not hmac.compare_digest(given.encode(), c.state.data["passphrase"].encode()):
             c.failures.append(time.time())
-            return self.send(401, _page("Wrong passphrase.", form=form["req"]), "text/html")
+            return self._send_page(401, "Wrong passphrase.", form["req"])
         del c.pending[form["req"]]
         code = secrets.token_urlsafe(32)
         c.codes[code] = {**p, "expires_at": time.time() + CODE_TTL}
-        loc = p["redirect_uri"] + "?" + urlencode({k: v for k, v in {"code": code, "state": p["state"]}.items() if v})
-        self.send(302, headers={"Location": loc})
+        self.send(302, headers={"Location": redirect_with(p["redirect_uri"], {"code": code, "state": p["state"]})})
 
     def _authenticate_client(self, form: Dict[str, str]) -> Optional[dict]:
         cid, secret = form.get("client_id"), form.get("client_secret")
@@ -644,22 +701,46 @@ def _rpc_error(mid: Any, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
 
 
-def _page(message: str = "", form: Optional[str] = None) -> str:
+def _clean_name(name: Any) -> str:
+    """The app chose this name itself: one short line, without invisible or direction-changing characters."""
+    text = "".join(ch for ch in str(name or "") if unicodedata.category(ch)[0] != "C" and unicodedata.category(ch) not in ("Zl", "Zp"))
+    return " ".join(text.split())[:60]
+
+
+def _who(name: str, redirect: str) -> str:
+    """Which app asks and where the access goes, as HTML."""
+    u = urlsplit(redirect)
+    if redirect in CLAUDE_REDIRECTS:
+        return "<p><b>Claude</b> wants to access your Anki cards. Access goes to <b>%s</b>.</p>" % html.escape(u.hostname or "")
+    if _is_loopback(redirect):
+        place = "an app on <b>this computer</b>"
+    elif u.scheme == "https":
+        place = "<b>%s</b>" % html.escape(u.netloc.lower())
+    else:
+        place = "the app on this device that opens <b>%s://</b> links" % html.escape(u.scheme)
+    asks = "An app that calls itself <b>%s</b>" % html.escape(name) if name else "An app that gives no name"
+    return ("<p>%s wants to read and change your Anki cards.</p><p>Access goes to %s.</p>"
+            '<p class="msg">Continue only if you started this yourself just now and that is the app you are connecting. '
+            "Any app can choose its own name; the address is what counts.</p>" % (asks, place))
+
+
+def _page(message: str = "", form: str = "", name: str = "", redirect: str = "", hint: str = "") -> str:
     msg = '<p class="msg">%s</p>' % html.escape(message) if message else ""
     body = ""
     if form:
-        body = """
+        body = """%s
+<p>%s</p>%s
 <form method="post" action="/login">
   <input type="hidden" name="req" value="%s">
   <label for="p">Passphrase</label>
   <input id="p" type="password" name="passphrase" autocomplete="current-password" autocapitalize="none" autofocus required>
-  <button type="submit">Allow Claude access</button>
-</form>""" % html.escape(form)
+  <button type="submit">Allow access</button>
+</form>""" % (_who(name, redirect), html.escape(hint), msg, html.escape(form))
+        msg = ""
     return """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Anki connector</title>
 <style>
-:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;max-width:26rem;margin:12vh auto;padding:0 16px}
+:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;max-width:26rem;margin:12vh auto;padding:0 16px;overflow-wrap:anywhere}
 h1{font-size:1.3rem}label{display:block;margin:1rem 0 .3rem}input[type=password]{width:100%%;padding:.6rem;font-size:1rem;box-sizing:border-box}
 button{margin-top:1rem;width:100%%;padding:.7rem;font-size:1rem;cursor:pointer}.msg{color:#c33}
-</style></head><body><h1>Anki connector</h1>
-<p>Claude wants to access your Anki cards. The passphrase is shown in Anki under Tools &rarr; Claude Connector.</p>%s%s</body></html>""" % (msg, body)
+</style></head><body><h1>Anki connector</h1>%s%s</body></html>""" % (msg, body)

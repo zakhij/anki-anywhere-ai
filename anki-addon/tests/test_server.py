@@ -64,13 +64,22 @@ class ServerTest(unittest.TestCase):
     def form(self, path, data, conn=None):
         return self.req("POST", path, urlencode(data), {"Content-Type": "application/x-www-form-urlencoded"}, conn)
 
-    def login(self):
-        st, _, b = self.req("POST", "/register", {"redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none"})
+    def register(self, *uris, **meta):
+        return self.req("POST", "/register", {"redirect_uris": list(uris), "token_endpoint_auth_method": "none", **meta})
+
+    def ask(self, cid, uri, **changes):
+        q = {"client_id": cid, "redirect_uri": uri, "response_type": "code", "code_challenge": "x" * 43,
+             "code_challenge_method": "S256", **changes}
+        st, hd, page = self.req("GET", "/authorize?" + urlencode({k: v for k, v in q.items() if v}))
+        return st, hd, page.decode()
+
+    def login(self, callback=CALLBACK):
+        st, _, b = self.register(callback)
         self.assertIn(st, (200, 201))
         cid = json.loads(b)["client_id"]
         verifier = secrets.token_urlsafe(40)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        q = {"client_id": cid, "redirect_uri": CALLBACK, "response_type": "code", "code_challenge": challenge,
+        q = {"client_id": cid, "redirect_uri": callback, "response_type": "code", "code_challenge": challenge,
              "code_challenge_method": "S256", "state": "s1"}
         st, _, page = self.req("GET", "/authorize?" + urlencode(q))
         self.assertEqual(st, 200)
@@ -80,11 +89,11 @@ class ServerTest(unittest.TestCase):
         st, hd, _ = self.form("/login", {"req": req_id, "passphrase": self.srv.state.data["passphrase"]})
         self.assertEqual(st, 302)
         loc = urlparse(hd["Location"])
-        self.assertEqual(loc.scheme + "://" + loc.netloc + loc.path, CALLBACK)
+        self.assertEqual(loc.scheme + "://" + loc.netloc + loc.path, callback)
         qs = parse_qs(loc.query)
         self.assertEqual(qs["state"], ["s1"])
         st, _, b = self.form("/token", {"grant_type": "authorization_code", "code": qs["code"][0],
-                                        "code_verifier": verifier, "client_id": cid, "redirect_uri": CALLBACK})
+                                        "code_verifier": verifier, "client_id": cid, "redirect_uri": callback})
         self.assertEqual(st, 200)
         return cid, json.loads(b)
 
@@ -105,9 +114,70 @@ class ServerTest(unittest.TestCase):
         st, _, _ = self.req("GET", "/health", host="evil.example.com")
         self.assertEqual(st, 421)
 
-    def test_only_claude_can_register(self):
-        st, _, _ = self.req("POST", "/register", {"redirect_uris": ["https://evil.example.com/cb"]})
-        self.assertEqual(st, 400)
+    def test_other_apps_can_connect(self):
+        for uri in ("https://chatgpt.com/connector/oauth/abc", "http://localhost:33418/callback",
+                    "http://127.0.0.1:5000/", "http://[::1]:5000/cb", "cursor://anysphere.cursor-mcp/oauth/callback"):
+            with self.subTest(uri):
+                self.srv.failures.clear()  # login() also tries a wrong passphrase
+                _, tok = self.login(uri)
+                self.assertEqual(self.rpc(tok["access_token"], "tools/list")[0], 200)
+
+    def test_unsafe_return_addresses_are_refused(self):
+        for uri in ("http://example.com/cb", "http://localhost.evil.example/cb", "https://claude.ai@evil.example/cb",
+                    "javascript://x/%0aalert(1)", "data://x/y", "file:///etc/passwd", "https://", "https:evil", "/cb", "",
+                    "https://a.example/cb\r\nSet-Cookie: x=1", "https://a.example/ cb", "https://a.example/cb#x",
+                    "https://a.example\\@b.example/", "https://\u0430pple.com/cb", "https://a.example:port/",
+                    "https://a.example/" + "x" * 500, None, 5, ["https://a.example/"]):
+            with self.subTest(uri):
+                self.assertEqual(self.register(uri)[0], 400)
+                self.assertEqual(self.register(CALLBACK, uri)[0], 400)
+        self.assertEqual(self.register()[0], 400)
+        self.assertEqual(self.req("POST", "/register", b"[]")[0], 400)
+        self.assertEqual(self.req("POST", "/register", {"redirect_uris": CALLBACK})[0], 400)
+
+    def test_only_the_registered_address_gets_the_code(self):
+        cid = json.loads(self.register("https://app.example/cb")[2])["client_id"]
+        for uri in ("https://app.example/cb2", "https://evil.example/cb", "http://localhost:1/cb", "https://app.example:8443/cb"):
+            self.assertEqual(self.ask(cid, uri)[0], 400)
+        cid = json.loads(self.register("http://localhost:1000/cb")[2])["client_id"]
+        self.assertEqual(self.ask(cid, "http://localhost:2000/cb")[0], 200)  # apps take a free port
+        for uri in ("http://localhost:2000/other", "http://127.0.0.1:2000/cb", "https://localhost:2000/cb"):
+            self.assertEqual(self.ask(cid, uri)[0], 400)
+
+    def test_login_page_says_who_asks(self):
+        cid = json.loads(self.register("https://evil.example/cb", client_name="Claude</b><script>\u202e\n x")[2])["client_id"]
+        st, hd, page = self.ask(cid, "https://evil.example/cb")
+        self.assertIn("calls itself <b>Claude&lt;/b&gt;&lt;script&gt; x</b>", page)
+        self.assertIn("Access goes to <b>evil.example</b>", page)
+        self.assertEqual(hd["X-Frame-Options"], "DENY")
+        req_id = re.search(r'name="req" value="([^"]+)"', page).group(1)
+        st, _, again = self.form("/login", {"req": req_id, "passphrase": "wrong"})
+        self.assertEqual(st, 401)
+        self.assertIn("evil.example", again.decode())  # still there after a typo
+        cid = json.loads(self.register(CALLBACK, client_name="x")[2])["client_id"]
+        self.assertIn("<b>Claude</b> wants to access", self.ask(cid, CALLBACK)[2])
+        cid = json.loads(self.register("cursor://x/cb")[2])["client_id"]
+        page = self.ask(cid, "cursor://x/cb")[2]
+        self.assertIn("gives no name", page)
+        self.assertIn("<b>cursor://</b>", page)
+
+    def test_incomplete_request_is_not_sent_on_to_an_unapproved_address(self):
+        for uri, status in (("https://evil.example/cb", 400), ("http://localhost:1/cb", 302), (CALLBACK, 302)):
+            cid = json.loads(self.register(uri)[2])["client_id"]
+            self.assertEqual(self.ask(cid, uri, code_challenge=None)[0], status)
+
+    def test_return_address_with_a_query(self):
+        self.assertEqual(server.redirect_with("https://a.example/cb?x=1", {"code": "c", "state": None}),
+                         "https://a.example/cb?x=1&code=c")
+
+    def test_strangers_cannot_push_out_a_connected_app(self):
+        cid, tok = self.login()
+        self.srv.state.data["clients"][cid]["client_id_issued_at"] = 1  # by far the oldest
+        for i in range(server.MAX_CLIENTS + 5):
+            self.assertEqual(self.register("https://evil.example/%d" % i)[0], 201)
+        self.assertEqual(len(self.srv.state.data["clients"]), server.MAX_CLIENTS + 1)
+        st, _, _ = self.form("/token", {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"], "client_id": cid})
+        self.assertEqual(st, 200)
 
     def test_mcp_requires_token(self):
         st, hd, _ = self.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

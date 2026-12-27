@@ -29,7 +29,7 @@ No Python, no command line, no domain. You need:
 4. In Claude (claude.ai in a browser): **Settings → Connectors → Add custom connector**.
    Name it `Anki`, paste the URL, leave the advanced settings empty, press **Add**, then **Connect**.
 5. A login page opens. Back in Anki, press **Copy** next to the passphrase, paste it into the page and
-   press **Allow Claude access**. Done – the connector now also works in the Claude phone app.
+   press **Allow access**. Done – the connector now also works in the Claude phone app.
 
 Try it: *"Let's study my Spanish deck."*
 
@@ -39,8 +39,9 @@ Try it: *"Let's study my Spanish deck."*
   an HTTPS address so Claude's servers can reach it.
 - Nobody can use it without the **passphrase**, which the add-on generates (125 bits, random) and
   shows only in Anki. After 5 wrong attempts the login is locked for 15 minutes.
-- Only Claude can register as a client (its official callback address is enforced). Logins use
-  OAuth 2.1 with PKCE; access tokens expire after 1 hour and refresh tokens rotate on every use.
+- Any MCP app can ask to connect, not only Claude (ChatGPT, Cursor, Claude Code and so on). The login page shows which
+  app asks and which address the access goes to: enter the passphrase only if you started the connection yourself and
+  the address is right. Logins use OAuth 2.1 with PKCE; access tokens expire after 1 hour and refresh tokens rotate on every use.
   Tokens are stored only as hashes.
 - **New…** next to the passphrase creates a new one and signs out every connected Claude account.
 - **Turn off** under *Internet access* removes the public address immediately.
