@@ -29,6 +29,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -48,9 +49,14 @@ import server  # noqa: E402
 from anki_bridge import EASE_NAMES, AnkiBridge, html_to_text, split_back  # noqa: E402
 
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(HERE, "data")
-SYNC_DELAY = 10  # seconds after the last change before syncing in the background
+# Seconds after the last change before syncing in the background. A sync clears Anki's undo history, so this
+# is also how long undo_last_rating can take a change back.
+SYNC_DELAY = 300
 STALE_AFTER = 60  # sync before starting a review if the last sync is older than this
 SYNC_PREFIXES = ("/sync/", "/msync/")
+# Anki's own clients only use plain method names (hostKey, applyChanges, sanityCheck2, ...). Anything else, e.g.
+# percent-encoding, would reach the sync server under a name the lockout below does not recognise.
+SYNC_PATH = re.compile(r"/(?:sync|msync)/[A-Za-z0-9]+")
 MAX_SYNC_BODY = 300 * 1024 * 1024  # the sync server itself limits uploads (MAX_SYNC_PAYLOAD_MEGS)
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
               "transfer-encoding", "upgrade", "host"}
@@ -93,7 +99,8 @@ class CloudBridge(AnkiBridge):
         self.sync_user = sync_user
         self._sync_auth: Optional[Any] = None
         self.col = Collection(os.path.join(data_dir, "collection.anki2"))
-        self.dirty_since: Optional[float] = None
+        self.dirty_since: Optional[float] = None  # first change that is not synced yet
+        self.last_change = 0.0
         self.last_sync = 0.0
         self.last_sync_result = "never synced"
         # card_id -> when it was first returned; until it is rated. Kept on disk, because the machine
@@ -119,8 +126,9 @@ class CloudBridge(AnkiBridge):
         return None  # no Anki window here; the review is driven by the queue below
 
     def _notify(self, changes: Any) -> None:
+        self.last_change = time.time()
         if self.dirty_since is None:
-            self.dirty_since = time.time()
+            self.dirty_since = self.last_change
 
     # ---- syncing (with the local sync server, never AnkiWeb)
     def _auth(self) -> Optional[Any]:
@@ -158,7 +166,13 @@ class CloudBridge(AnkiBridge):
             log("sync: " + result)
             return result
 
-    def sync_if_stale(self) -> None:
+    def _sync_due(self) -> bool:
+        return bool(self.dirty_since) and time.time() - self.last_change > SYNC_DELAY
+
+    def sync_if_stale(self, keep_undo: bool = False) -> None:
+        """keep_undo: leave recent changes unsynced, because a sync would make them impossible to undo."""
+        if keep_undo and self.dirty_since and not self._sync_due():
+            return
         if self.sync_endpoint and self.sync_user and (self.dirty_since or time.time() - self.last_sync > STALE_AFTER):
             try:
                 self.sync()
@@ -168,12 +182,12 @@ class CloudBridge(AnkiBridge):
     def _sync_loop(self) -> None:
         while not self.stopping:
             time.sleep(2)
-            if self.dirty_since and time.time() - self.dirty_since > SYNC_DELAY:
+            if self._sync_due():
                 try:
                     self.sync()
                 except Exception as e:
                     log("background sync failed: %r" % (e,))
-                    self.dirty_since = time.time()  # try again later
+                    self.last_change = time.time()  # try again later
 
     def shutdown(self) -> None:
         self.stopping = True
@@ -253,12 +267,12 @@ class CloudBridge(AnkiBridge):
 
     # ---- tools
     def tool_list_decks(self, only_due: bool = True) -> Dict[str, Any]:
-        self.sync_if_stale()
+        self.sync_if_stale(keep_undo=True)
         return super().tool_list_decks(only_due)
 
     def tool_get_study_stats(self, deck: Optional[str] = None, days: int = 1,
                              break_minutes: int = 5) -> Dict[str, Any]:
-        self.sync_if_stale()  # count reviews done on the user's devices too
+        self.sync_if_stale(keep_undo=True)  # count reviews done on the user's devices too
         return super().tool_get_study_stats(deck, days, break_minutes)
 
     def tool_start_review(self, deck: str) -> Dict[str, Any]:
@@ -428,7 +442,10 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
         n = int(h.headers.get("Content-Length") or 0)
         if n > MAX_SYNC_BODY:
             return h.send(413, {"error": "too large"})
-        login = h.path.split("?", 1)[0].rstrip("/").endswith("/hostKey")
+        path = h.path.split("?", 1)[0]
+        if not SYNC_PATH.fullmatch(path):
+            return h.send(404, {"error": "not_found"})
+        login = path.endswith("/hostKey")
         if login and connector.too_many_failures():
             return h.send(429, {"error": "too many wrong attempts; try again in 15 minutes"})
         up = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
@@ -498,6 +515,8 @@ def make_sync_proxy(port: int, connector: server.ConnectorServer):
 
 
 def main() -> None:
+    if not os.environ.get("TZ"):
+        log("TZ is not set: Anki's day changes on this server's clock (usually UTC), not on yours")
     port = int(os.environ.get("PORT", "8080"))
     host = (os.environ.get("PUBLIC_HOST") or "").strip().lower()
     sync_user = (os.environ.get("SYNC_USER") or "").strip()

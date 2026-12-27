@@ -16,7 +16,11 @@ seconds when Claude or one of your devices calls it; 1 GB of storage is about $0
 
 - Your devices sync with `https://<APP>.fly.dev/` (same address as the connector; Fly.io provides HTTPS).
 - The connector's copy syncs with the sync server when you start a review or list your decks, about
-  10 seconds after changes, when a review ends, and before the server stops.
+  5 minutes after the last change, when a review ends, and before the server stops.
+- A sync clears Anki's undo history. Claude can take back a rating or a deletion until the next sync, so
+  end the review (or ask Claude to sync) when you want to go on in Anki right away.
+- Anki's day changes on the server's clock. Set `TZ` in `fly.toml` to your time zone; without it the
+  server uses UTC and tomorrow's cards appear at the wrong hour.
 - The connector **never uploads a whole collection**. If the sync server asks for a full sync, the
   connector downloads; if the sync server is still empty, it does nothing and tells you to upload from
   your computer first.
@@ -35,7 +39,7 @@ devices (AnkiMobile and AnkiDroid: a current version).
 ```bash
 curl -L https://fly.io/install.sh | sh          # installs flyctl to ~/.fly/bin
 ~/.fly/bin/flyctl auth login
-git clone https://github.com/noamschank/anki-mcp && cd anki-mcp
+git clone https://github.com/zakhij/anki-mcp && cd anki-mcp
 APP=anki-mcp-$RANDOM
 sed "s/CHANGE-ME/$APP/" cloud/fly.toml.example > fly.toml
 sed -i.bak "s/^\[env\]/[env]\n  PUBLIC_HOST = \"$APP.fly.dev\"/" fly.toml && rm fly.toml.bak
@@ -63,10 +67,10 @@ Then connect your devices, **computer first**:
 Update later with `~/.fly/bin/flyctl deploy --remote-only` from the repository. Logs:
 `~/.fly/bin/flyctl logs --app <APP>`.
 
-### Automatic updates with GitHub Actions
+### Updates with GitHub Actions
 
-`.github/workflows/deploy-cloud.yml` deploys whenever the server's code changes on `main`, after the
-tests pass. It keeps the app's current Fly configuration. To turn it on (once, after the first deploy):
+`.github/workflows/deploy-cloud.yml` deploys `main` when you start it by hand, after the tests pass. It keeps
+the app's current Fly configuration. To set it up (once, after the first deploy):
 
 1. Create a token that can only manage this app, valid for one year:
    `~/.fly/bin/flyctl tokens create deploy --app <APP> --name github-actions --expiry 8760h`

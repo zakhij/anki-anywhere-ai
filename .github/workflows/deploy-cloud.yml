@@ -1,20 +1,12 @@
 name: Deploy cloud version
 
-# Deploys to Fly.io when the server's code changes on main, or by hand (Actions > Run workflow).
+# Deploys main to Fly.io, only by hand (Actions > Run workflow), so that pulling in changes from the
+# original project never deploys them by itself.
 # Needs two repository secrets (see cloud/README.md); without them it does nothing:
 #   FLY_API_TOKEN  a deploy token for this one app
 #   FLY_APP        the app's name (a secret only so that it stays out of the public logs)
 
 on:
-  push:
-    branches: [main]
-    paths:   # what ends up in the image
-      - "cloud/cloud_app.py"
-      - "cloud/Dockerfile"
-      - "anki-addon/claude_connector/server.py"
-      - "anki-addon/claude_connector/anki_bridge.py"
-      - "anki-addon/claude_connector/study_settings.py"
-      - ".github/workflows/deploy-cloud.yml"
   workflow_dispatch:
 
 permissions:

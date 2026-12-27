@@ -10,6 +10,7 @@ kill_timeout = 30          # time for the final sync when the machine stops
 [env]
   DATA_DIR = "/data"
   PORT = "8080"
+  TZ = "America/Los_Angeles"   # your time zone: decides when Anki's day changes
 
 [mounts]
   source = "anki_data"

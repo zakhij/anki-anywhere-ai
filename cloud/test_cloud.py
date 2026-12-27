@@ -468,6 +468,32 @@ class SyncServerTest(unittest.TestCase):
         with self.assertRaises(Exception):  # now even the right password is refused for a while
             self.device.sync_login("me", "correct-horse", self.public)
 
+    def test_other_spellings_of_the_login_path_are_refused(self):
+        import http.client
+        for path in ("/sync/%68ostKey", "/sync/hostKe%79", "/sync/hostKey/", "/sync/hostKey;x", "/sync/a/hostKey"):
+            c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
+            c.request("POST", path, body=b"x")
+            self.assertEqual(c.getresponse().status, 404, path)
+            c.close()
+
+    def test_undo_survives_looking_things_up_during_a_review(self):
+        self.device_sync(upload_if_needed=True)
+        self.b.tool_sync()
+        card = self.b.tool_start_review("Spanish")["card"]
+        self.b.tool_rate_card(3, card_id=card["card_id"])
+        self.b.last_sync = 0  # the last sync is a while ago
+        self.b.tool_get_study_stats()
+        self.b.tool_list_decks()
+        self.assertTrue(self.b.tool_undo_last_rating().get("undone"))
+        self.assertEqual(self.b.tool_card_info(card["card_id"])["reviews"], 0)
+
+    def test_background_sync_waits_for_the_last_change(self):
+        self.b._notify(None)
+        self.b.dirty_since -= 10 * cloud_app.SYNC_DELAY  # the first change is long ago, the last one is not
+        self.assertFalse(self.b._sync_due())
+        self.b.last_change -= cloud_app.SYNC_DELAY + 1
+        self.assertTrue(self.b._sync_due())
+
     def test_proxy_marks_the_end_of_an_answer(self):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.connector.port, timeout=5)
