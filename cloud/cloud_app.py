@@ -15,7 +15,9 @@ Environment:
   CONNECTOR_PASSPHRASE  passphrase for logging in from Claude
   SYNC_USER             "username:password" for the sync server (what the user enters in Anki). Optional: without it
                         there is no sync server, and this server holds the only copy of the cards
-  BACKUP_TOKEN          optional key that can only export the collection, for the nightly backup
+  BACKUP_REPO, BACKUP_REPO_ID  optional, "owner/name" and number of the private GitHub repository whose workflow may
+                        export the collection for the nightly backup; no key is needed (github_identity.py)
+  BACKUP_TOKEN          optional key that can only export the collection, for backups from elsewhere
   SYNC_SERVER_PORT      local port of the sync server, default 8081 (only reachable via the proxy)
 
 Requests to /sync/... and /msync/... are passed on to the sync server, so devices use the
@@ -667,8 +669,18 @@ def main() -> None:
         proxy = make_sync_proxy(sync_port, connector, bridge.device_syncs)
         for prefix in SYNC_PREFIXES:
             connector.prefix_routes[prefix] = proxy
+    github = None
+    if os.environ.get("BACKUP_REPO"):
+        import github_identity
+        try:
+            github = github_identity.make_verifier(os.environ["BACKUP_REPO"].strip(),
+                                                   (os.environ.get("BACKUP_REPO_ID") or "").strip(),
+                                                   "https://" + host if host else "")
+            log("backups: exports allowed for the workflow of %s" % os.environ["BACKUP_REPO"])
+        except ValueError as e:  # reviews go on without backups; the backup job then fails and GitHub sends a mail
+            log("backups are off: %s" % e)
     connector.prefix_routes[transfer.PREFIX] = transfer.make_transfer(
-        bridge, connector, DATA_DIR, os.environ.get("BACKUP_TOKEN") or "", log)
+        bridge, connector, DATA_DIR, os.environ.get("BACKUP_TOKEN") or "", log, github)
     wanted = (os.environ.get("CONNECTOR_PASSPHRASE") or "").strip().lower()
     st = connector.state
     if wanted and st.data.get("passphrase") != wanted:  # new passphrase: sign everyone out

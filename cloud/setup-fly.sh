@@ -21,7 +21,6 @@ APP=${1:-anki-$(random 10)}
 REGION=${REGION:-sjc}
 PASSPHRASE=$(random 32)
 SYNC_PASSWORD=$(random 32)
-BACKUP_TOKEN=$(random 32)
 CLAUDE_ONLY=${CLAUDE_ONLY:-}
 
 echo "App $APP in $REGION, version $(git rev-parse --short HEAD)"
@@ -32,13 +31,12 @@ cat <<TEXT
 
 Save these in your password manager now; they are not stored anywhere on this computer:
   Claude connector passphrase:  $PASSPHRASE
-  Backup token (can only read): $BACKUP_TOKEN
 TEXT
 [ -n "$CLAUDE_ONLY" ] || echo "  Anki sync password:           $SYNC_PASSWORD   (user name: anki)"
 echo
 "$FLY" volumes create anki_data --app "$APP" --region "$REGION" --size 1 --yes
 {
-  printf 'CONNECTOR_PASSPHRASE=%s\nBACKUP_TOKEN=%s\n' "$PASSPHRASE" "$BACKUP_TOKEN"
+  printf 'CONNECTOR_PASSPHRASE=%s\n' "$PASSPHRASE"
   [ -n "$CLAUDE_ONLY" ] || printf 'SYNC_USER=anki:%s\n' "$SYNC_PASSWORD"
 } | "$FLY" secrets import --app "$APP" --stage
 "$FLY" deploy --remote-only --ha=false

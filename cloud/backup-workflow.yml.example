@@ -1,4 +1,4 @@
-# Copy to .github/workflows/backup.yml in a PRIVATE repository (see cloud/README.md).
+# Copy to .github/workflows/backup.yml in a PRIVATE repository and fill in SERVER_URL (see cloud/README.md).
 name: Anki backup
 
 on:
@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write   # to create and delete this repository's releases
+  id-token: write   # to prove to the server which repository this is; no key is stored
 
 concurrency:
   group: anki-backup
@@ -30,7 +31,6 @@ jobs:
       - run: pip install anki==26.9.5
       - run: python cloud/backup.py
         env:
-          SERVER_URL: ${{ secrets.SERVER_URL }}
-          BACKUP_TOKEN: ${{ secrets.BACKUP_TOKEN }}
+          SERVER_URL: https://CHANGE-ME.fly.dev/
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}

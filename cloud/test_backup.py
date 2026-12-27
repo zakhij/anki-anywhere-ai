@@ -2,6 +2,7 @@
 Run: uv run --python 3.13 --with anki==26.9.5 python -m unittest discover -s cloud -p test_backup.py"""
 
 import datetime as dt
+import io
 import json
 import os
 import shutil
@@ -98,6 +99,20 @@ class BackupTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             backup.download("http://anki.example/", self.TOKEN, os.path.join(self.dir, "x"))
         self.assertEqual(self.github.releases, {})
+
+    def test_identity_is_asked_for_this_server(self):
+        asked = []
+
+        def urlopen(req, timeout):
+            asked.append((req.full_url, req.get_header("Authorization")))
+            return io.BytesIO(b'{"value": "a.b.c"}')
+
+        env = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://github.example/token?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t"}
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", urlopen):
+            self.assertEqual(backup.identity("https://my-anki.fly.dev/"), "a.b.c")
+        self.assertEqual(asked, [("https://github.example/token?x=1&audience=https%3A%2F%2Fmy-anki.fly.dev", "Bearer t")])
+        with self.assertRaises(SystemExit):  # outside GitHub
+            backup.identity("https://my-anki.fly.dev/")
 
     def test_shrunken_collection_deletes_nothing(self):
         self.fill_server()

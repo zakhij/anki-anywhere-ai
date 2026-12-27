@@ -1,8 +1,8 @@
 """Back up the collection on the server to the releases of a private GitHub repository.
 
 Downloads the server's export (/transfer/export): the whole collection with its media as a .colpkg file, which
-Anki and the server's import page can read. It works with and without the sync server, and its token can only
-export. The file is restored once as a check before it is uploaded. Old backups are thinned
+Anki and the server's import page can read. It works with and without the sync server. The run proves
+who it is with GitHub's own signed identity, so no key is stored, and it can only export. The file is restored once as a check before it is uploaded. Old backups are thinned
 out: the newest 7 days, the newest of each of the last 4 weeks and of the last 12 months are kept.
 
 Run by the workflow in cloud/backup-workflow.yml.example, inside the private repository's checkout.
@@ -10,7 +10,7 @@ Never point GH_REPO at a public repository: its releases can be downloaded by an
 
 Environment:
   SERVER_URL    address of the server, e.g. https://my-anki.fly.dev/
-  BACKUP_TOKEN  the same value as the server's BACKUP_TOKEN
+  BACKUP_TOKEN  only outside GitHub: the same value as the server's BACKUP_TOKEN
   GH_REPO       owner/name of the private repository; GH_TOKEN: a token that may write its releases
 """
 
@@ -23,14 +23,27 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from typing import Iterable, List, Set, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from anki.collection import Collection
 from anki._backend import RustBackend
 
 PREFIX = "anki-"
 DAYS, WEEKS, MONTHS = 7, 4, 12
+
+
+def identity(url: str) -> str:
+    """A token that says which workflow run this is, signed by GitHub and valid only for this server."""
+    ask = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+    if not ask:
+        sys.exit("No identity: the workflow needs 'permissions: id-token: write'. Elsewhere, set BACKUP_TOKEN.")
+    audience = "https://" + (urlparse(url).hostname or "")
+    req = urllib.request.Request(ask + "&audience=" + quote(audience, safe=""), headers={
+        "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)["value"]
 
 
 def download(url: str, token: str, path: str, timeout: float = 600) -> None:
@@ -109,7 +122,8 @@ def main() -> None:
     today = dt.datetime.now(dt.timezone.utc).date()
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "backup.colpkg")
-        download(os.environ["SERVER_URL"], os.environ["BACKUP_TOKEN"], path)
+        url = os.environ["SERVER_URL"]
+        download(url, os.environ.get("BACKUP_TOKEN") or identity(url), path)
         cards, media = check(path)
         if not cards:
             raise RuntimeError("The server has no cards; nothing was backed up.")

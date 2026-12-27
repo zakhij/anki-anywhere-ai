@@ -115,17 +115,22 @@ To go back: download an export, open it in Anki, delete `/data/syncserver` on th
 ## Nightly backup
 
 `cloud/backup.py` keeps copies of the collection, media included, outside Fly.io: in the releases of a
-**private** GitHub repository. It downloads the server's export with a token that can only read, so it works with and
-without the sync server. Each backup is restored once as a check. It keeps the newest 7 days, 4 weeks and 12 months,
+**private** GitHub repository. It downloads the server's export and can only read, so it works with and without
+the sync server. Each backup is restored once as a check. It keeps the newest 7 days, 4 weeks and 12 months,
 so there are never more than 23 files. If the collection suddenly has less than half its cards, it deletes nothing
 and the run fails, so GitHub sends you a mail.
 
-1. Create a private GitHub repository, e.g. `anki-backup`, and copy
-   [`backup-workflow.yml.example`](backup-workflow.yml.example) to `.github/workflows/backup.yml` in it.
-2. In that repository, Settings → Secrets and variables → Actions, add `SERVER_URL`
-   (`https://<APP>.fly.dev/`) and `BACKUP_TOKEN` (printed by the setup script). If your server has none yet:
-   `echo "BACKUP_TOKEN=$(openssl rand -hex 24 | tee /dev/tty)" | flyctl secrets import --app <APP>`
-3. Actions → *Anki backup* → Run workflow, to try it.
+1. Create a private GitHub repository, e.g. `anki-backup`, copy
+   [`backup-workflow.yml.example`](backup-workflow.yml.example) to `.github/workflows/backup.yml` in it, and fill in
+   your server's address.
+2. Tell the server which repository it is: Actions → *Deploy cloud version* → Run workflow, with the repository's name
+   and number. Or by hand: `flyctl deploy --remote-only --ha=false --env BACKUP_REPO=<owner>/anki-backup --env
+   BACKUP_REPO_ID=<number>`. The number: `gh api repos/<owner>/anki-backup --jq .id`.
+3. In the backup repository: Actions → *Anki backup* → Run workflow, to try it.
+
+There is no key to store: GitHub signs who the run is, and the server accepts only the main branch of that one private
+repository, only for exports ([`github_identity.py`](github_identity.py)). For backups from anywhere else, set the
+secret `BACKUP_TOKEN` on the server and use it as the bearer key.
 
 **Restore:** download the newest `.colpkg` from the repository's releases and open it in Anki on your
 computer (File → Import). It replaces the collection there. At the next sync, choose **Upload**.

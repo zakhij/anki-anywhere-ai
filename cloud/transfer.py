@@ -7,7 +7,8 @@
   POST /transfer/import.apkg     body: the file. Adds decks, with their progress and settings
 
 Everything but the page needs "Authorization: Bearer <key>": the connector passphrase, or for status and export
-also BACKUP_TOKEN, which can only read. A header, not a cookie or a form field, so other websites cannot send it.
+also BACKUP_TOKEN or the identity of the GitHub backup job (github_identity.py), which can only read. A header, not a
+cookie or a form field, so other websites cannot send it.
 Wrong keys count towards the same lockout as wrong passphrases and sync passwords.
 """
 
@@ -19,7 +20,7 @@ import shutil
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import parse_qs, urlparse
 
 PREFIX = "/transfer"
@@ -33,7 +34,8 @@ class Refused(Exception):
 
 
 def make_transfer(bridge: Any, connector: Any, tmp_dir: str, backup_token: str = "",
-                  log: Callable[[str], None] = lambda m: None) -> Callable[[Any], None]:
+                  log: Callable[[str], None] = lambda m: None,
+                  github: Optional[Callable[[str], bool]] = None) -> Callable[[Any], None]:
     one_at_a_time = threading.Lock()
     for name in os.listdir(tmp_dir):  # left over when the machine was killed during a transfer
         if name.startswith(TMP):
@@ -50,10 +52,17 @@ def make_transfer(bridge: Any, connector: Any, tmp_dir: str, backup_token: str =
         # like the connector's login page: upper and lower case do not matter in the passphrase
         full = hmac.compare_digest(given.lower().encode(), connector.state.data["passphrase"].encode())
         read = bool(backup_token) and hmac.compare_digest(given.encode(), backup_token.encode())
+        if not full and not read and github and given.count(".") == 2:  # looks like a signed token
+            try:
+                read = github(given)
+            except Exception as e:  # GitHub is unreachable: not the caller's fault, so it does not count
+                log("transfer: %r" % (e,))
+                h.send(503, {"error": "The identity cannot be checked right now."})
+                return False
         if full or (read and not may_write):
             return True
         if read:
-            h.send(403, {"error": "The backup token can only export."})
+            h.send(403, {"error": "The backup can only export."})
             return False
         if given:
             connector.failures.append(time.time())
