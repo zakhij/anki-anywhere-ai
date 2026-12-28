@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: zakhij/anki-mcp
+          repository: zakhij/anki-anywhere-ai
           # Fixed to a reviewed commit: this job can read all your cards. Change it only after reading
           # what changed in cloud/backup.py.
           ref: 487a3c2c11d505f3dc30fa04d3aa69cf1d161f40

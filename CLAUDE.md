@@ -1,4 +1,4 @@
-# anki-mcp
+# Anki Anywhere AI
 
 An MCP server for Anki that runs on Fly.io (`cloud/`) with its own collection and, optionally, its own Anki sync
 server. It must never sync with AnkiWeb, whose terms allow only official clients. `src/` and `deploy/` are the original

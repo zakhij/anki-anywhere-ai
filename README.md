@@ -1,4 +1,4 @@
-# Anki MCP server
+# Anki Anywhere AI
 
 Study your Anki cards with Claude, or any other app that supports MCP, **with your computer off**. Works in voice
 chat on the phone too: the app reads you the front, waits for your answer, tells you the back and rates the card.

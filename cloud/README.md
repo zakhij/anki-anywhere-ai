@@ -42,7 +42,7 @@ devices (AnkiMobile and AnkiDroid: a current version).
 ```bash
 brew install flyctl          # or: curl -L https://fly.io/install.sh | sh
 flyctl auth login
-git clone https://github.com/zakhij/anki-mcp && cd anki-mcp
+git clone https://github.com/zakhij/anki-anywhere-ai && cd anki-anywhere-ai
 cloud/setup-fly.sh           # region San Jose; another one: REGION=fra cloud/setup-fly.sh
 ```
 
