@@ -48,7 +48,6 @@ that affect existing cards (switching FSRS, FSRS parameters, reordering new card
 | `cloud/cloud_app.py` | the program that runs on the server: reviews, syncing |
 | `cloud/transfer.py`, `cloud/github_identity.py`, `cloud/backup.py` | import, export and the nightly backup |
 | `cloud/Dockerfile`, `cloud/setup-fly.sh`, `.github/workflows/` | setup, tests and deploys |
-| `src/`, `deploy/`, [`docs/legacy-self-hosted.md`](docs/legacy-self-hosted.md) | the first version of the original project (retired) |
 
 Tests: `uv run --python 3.13 --with-requirements cloud/requirements.txt python -m unittest discover -s cloud`
 

@@ -1,1 +1,0 @@
-"""Anki MCP connector."""

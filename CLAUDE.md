@@ -1,9 +1,8 @@
 # Anki Anywhere AI
 
 An MCP server for Anki that runs on Fly.io (`cloud/`) with its own collection and, optionally, its own Anki sync
-server. It must never sync with AnkiWeb, whose terms allow only official clients. `src/` and `deploy/` are the original
-project's retired first version (docs/legacy-self-hosted.md). `main` is deployed by hand with the *Deploy cloud version*
-workflow. The nightly backup in zakhij/anki-backup runs `cloud/backup.py` from a pinned commit.
+server. It must never sync with AnkiWeb, whose terms allow only official clients. `main` is deployed by hand with the
+*Deploy cloud version* workflow. The nightly backup in zakhij/anki-backup runs `cloud/backup.py` from a pinned commit.
 
 ## Hard rule: never touch Anki's live collection
 
