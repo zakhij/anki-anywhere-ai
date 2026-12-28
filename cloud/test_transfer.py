@@ -108,6 +108,34 @@ class Base(unittest.TestCase):
         return [n for n in os.listdir(self.data) if n.startswith(transfer.TMP)]
 
 
+class BackupWarningTest(Base):
+    def warning(self):
+        return self.b.tool_start_review("Default").get("backup_warning")
+
+    def test_warns_only_when_the_backup_job_is_overdue(self):
+        long_ago = time.time() - 3.5 * 86400
+        self.b.settings.data["last_backup"] = long_ago
+        self.assertIsNone(self.warning())  # no backups set up
+        del self.b.settings.data["last_backup"]
+        self.b.watch_backups()
+        self.assertIsNone(self.warning())  # just set up
+        self.b.settings.data["last_backup"] = long_ago
+        self.b.watch_backups()  # a restart does not hide an old backup
+        self.assertIn("3 days ago", self.warning())
+        self.assertEqual(self.request("GET", "/transfer/export", key="wrong")[0], 401)
+        self.assertEqual(self.request("GET", "/transfer/export")[0], 200)  # a download by hand is no backup job
+        self.assertEqual(self.request("GET", "/transfer/status", key=TOKEN)[0], 200)
+        self.assertIn("3 days ago", self.warning())
+        self.assertEqual(self.request("GET", "/transfer/export", key=TOKEN)[0], 200)
+        for _ in range(50):  # the server notes it just after the client has the whole file
+            if not self.warning():
+                break
+            time.sleep(0.1)
+        self.assertIsNone(self.warning())
+        saved = cloud_app.Settings(self.b.settings.path).data["last_backup"]  # survives a restart
+        self.assertGreater(saved, long_ago + 86400)
+
+
 class ClaudeOnlyTest(Base):
     def test_whole_collection_moves_in_and_out_unchanged(self):
         status, r = self.request("POST", "/transfer/import.colpkg", self.colpkg())

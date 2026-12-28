@@ -42,11 +42,11 @@ def make_transfer(bridge: Any, connector: Any, tmp_dir: str, backup_token: str =
             shutil.rmtree(os.path.join(tmp_dir, name), ignore_errors=True)
     backup_token = backup_token.strip() if len(backup_token.strip()) >= MIN_TOKEN else ""
 
-    def allowed(h: Any, may_write: bool) -> bool:
-        """Sends the refusal itself."""
+    def allowed(h: Any, may_write: bool) -> str:
+        """Whose key it is, "owner" or "backup"; empty if refused, and then the refusal is already sent."""
         if connector.too_many_failures():
             h.send(429, {"error": "Too many wrong attempts. Try again in 15 minutes."})
-            return False
+            return ""
         auth = h.headers.get("Authorization") or ""
         given = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
         # like the connector's login page: upper and lower case do not matter in the passphrase
@@ -58,16 +58,18 @@ def make_transfer(bridge: Any, connector: Any, tmp_dir: str, backup_token: str =
             except Exception as e:  # GitHub is unreachable: not the caller's fault, so it does not count
                 log("transfer: %r" % (e,))
                 h.send(503, {"error": "The identity cannot be checked right now."})
-                return False
-        if full or (read and not may_write):
-            return True
+                return ""
+        if full:
+            return "owner"
+        if read and not may_write:
+            return "backup"
         if read:
             h.send(403, {"error": "The backup can only export."})
-            return False
+            return ""
         if given:
             connector.failures.append(time.time())
         h.send(401, {"error": "Wrong passphrase."}, headers={"WWW-Authenticate": "Bearer"})
-        return False
+        return ""
 
     def export(h: Any, query: Dict[str, str]) -> None:
         with tempfile.TemporaryDirectory(dir=tmp_dir, prefix=TMP) as tmp:
@@ -130,12 +132,18 @@ def make_transfer(bridge: Any, connector: Any, tmp_dir: str, backup_token: str =
         exporting = action == ("GET", PREFIX + "/export")
         if not exporting and not (h.command == "POST" and url.path in kinds):
             return h.send(404, {"error": "not_found"})
-        if not allowed(h, may_write=not exporting):
+        who = allowed(h, may_write=not exporting)
+        if not who:
             return None
         if not one_at_a_time.acquire(blocking=False):
             return h.send(409, {"error": "Another import or export is running. Try again in a moment."})
         try:
-            return export(h, query) if exporting else import_(h, kinds[url.path], query)
+            if not exporting:
+                return import_(h, kinds[url.path], query)
+            export(h, query)
+            if who == "backup":
+                bridge.backup_taken()
+            return None
         except Refused as e:
             return h.send(409, {"error": str(e)})
         except ConnectionError as e:

@@ -3,7 +3,10 @@ name: Anki backup
 
 on:
   schedule:
-    - cron: "17 11 * * *"   # UTC; at night in California. An export ends the chance to undo the last rating
+    # UTC, about 3 am and 3 pm in California. Twice, because GitHub may start a run hours late or skip it.
+    # The second run on a date replaces the first. GitHub mails failures to whoever last changed these lines.
+    - cron: "17 11 * * *"
+    - cron: "17 23 * * *"
   workflow_dispatch:
 
 permissions:

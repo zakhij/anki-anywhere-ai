@@ -131,6 +131,10 @@ and the run fails, so GitHub sends you a mail.
    BACKUP_REPO_ID=<number>`. The number: `gh api repos/<owner>/anki-backup --jq .id`.
 3. In the backup repository: Actions → *Anki backup* → Run workflow, to try it.
 
+The job runs twice a day, because GitHub may start a run hours late or skip it, and says nothing when it skips one. So
+the server remembers when the job last fetched the cards, and the app tells you at the start of a review if that was more
+than two days ago.
+
 There is no key to store: GitHub signs who the run is, and the server accepts only the main branch of that one private
 repository, only for exports ([`github_identity.py`](github_identity.py)). For backups from anywhere else, set the
 secret `BACKUP_TOKEN` on the server and use it as the bearer key.

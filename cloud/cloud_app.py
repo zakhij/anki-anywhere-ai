@@ -57,6 +57,7 @@ from anki._backend import RustBackend  # noqa: E402
 from anki.collection import ImportAnkiPackageOptions, ImportAnkiPackageRequest  # noqa: E402
 from anki_bridge import EASE_NAMES, AnkiBridge, back_text, front_text  # noqa: E402
 
+BACKUP_WARNING_AFTER = 2 * 86400  # seconds; the job runs twice a day, and GitHub may start it many hours late
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(HERE, "data")
 # Seconds after the last change before syncing in the background. A sync clears Anki's undo history, so this
 # is also how long undo_last_rating can take a change back.
@@ -100,6 +101,7 @@ class CloudBridge(AnkiBridge):
         os.makedirs(data_dir, exist_ok=True)
         self.lock = threading.RLock()
         self.settings = Settings(os.path.join(data_dir, "cloud.json"))
+        self.warn_about_backups = False
         if self.settings.data.pop("auth", None) is not None:
             # Earlier versions synced with AnkiWeb and kept its access key here. Forget it.
             self.settings.save()
@@ -252,6 +254,25 @@ class CloudBridge(AnkiBridge):
             finally:
                 if col.db is None:
                     col.reopen()
+
+    def watch_backups(self) -> None:
+        """Backups are set up: from now on, warn when none was taken for a while. The backup job cannot do that itself,
+        because GitHub reports a run that fails, but not one that it never started."""
+        self.warn_about_backups = True
+        if not self.settings.data.get("last_backup"):
+            self.backup_taken()  # count from today
+
+    def backup_taken(self) -> None:
+        with self.lock:
+            self.settings.data["last_backup"] = time.time()
+            self.settings.save()
+
+    def _backup_warning(self) -> Dict[str, str]:
+        age = time.time() - (self.settings.data.get("last_backup") or 0)
+        if not self.warn_about_backups or age < BACKUP_WARNING_AFTER:
+            return {}
+        return {"backup_warning": "Tell the user first: the last backup of these cards was %d days ago. They should check "
+                                  "the backup job on GitHub (Actions). Reviews still work." % (age // 86400)}
 
     def check_replaceable(self, replace: bool) -> None:
         with self.lock:
@@ -409,8 +430,9 @@ class CloudBridge(AnkiBridge):
             self.settings.save()
             card = self._current()
             if card is None:
-                return {"deck": name, "done": True, "message": "Nothing else is due in this deck today."}
-            return {"deck": name, "card": card}
+                return {"deck": name, "done": True, "message": "Nothing else is due in this deck today.",
+                        **self._backup_warning()}
+            return {"deck": name, "card": card, **self._backup_warning()}
 
         return self.on_main(work)
 
@@ -680,6 +702,8 @@ def main() -> None:
             log("backups: exports allowed for the workflow of %s" % os.environ["BACKUP_REPO"])
         except ValueError as e:  # reviews go on without backups; the backup job then fails and GitHub sends a mail
             log("backups are off: %s" % e)
+    if os.environ.get("BACKUP_REPO") or os.environ.get("BACKUP_TOKEN"):
+        bridge.watch_backups()
     connector.prefix_routes[transfer.PREFIX] = transfer.make_transfer(
         bridge, connector, DATA_DIR, os.environ.get("BACKUP_TOKEN") or "", log, github)
     wanted = (os.environ.get("CONNECTOR_PASSPHRASE") or "").strip().lower()
