@@ -10,18 +10,20 @@ What Claude, or another MCP app, can do with your cards.
 | `rate_card(ease, card_id)` | yes | 1 Again, 2 Hard, 3 Good, 4 Easy; returns the next card |
 | `bury_card(card_id, whole_note)` | yes | Hide the card until tomorrow; returns the next card |
 | `suspend_card(card_id, whole_note)` | yes | Suspend the card until it is unsuspended; returns the next card |
-| `undo_last_rating` | yes | Undo the last change (rating, bury, suspend, edit, add, move, tags, delete) |
+| `undo_last_rating` | yes | Undo the last change (rating, bury, suspend, edit, add, move, reposition, tags, delete) |
 | `end_review` | – | Back to the deck list |
 | `search_cards(query, deck, limit)` | – | Search the whole collection (plain words or Anki search syntax) |
 | `get_note(note_id or card_id)` | – | All fields, tags, note type and cards of a note |
 | `card_info(card_id)` | – | Due date, interval, ease, reviews, lapses of a card |
 | `get_study_stats(deck, days, break_minutes)` | – | Reviews, cards, study time without breaks and ratings, in total, per deck and per day; for a single day also the study sessions. More than `break_minutes` (default 5) between two reviews count as a break |
+| `list_new_cards(deck, limit)` | – | The new cards that are next in line, and whether they come up today |
 | `get_note_types` | – | Note types and their field names |
-| `add_note(deck, note_type, fields, tags)` | yes | Create a note; a duplicate is reported instead of added |
+| `add_note(deck, note_type, fields, tags)` | yes | Create a note; a duplicate is reported instead of added. Returns the place in line |
 | `add_notes(notes, deck, note_type)` | yes | Create up to 100 notes; result per note (added / duplicate / error) |
 | `edit_card(card_id, new_text, field)` | yes | Replace the text of one field, e.g. rename the front |
 | `create_deck(name)` | yes | Create a deck or subdeck (`Parent::Child`) |
 | `move_cards(card_ids, deck)` | yes | Move cards to another deck |
+| `reposition_new_cards(card_ids, place)` | yes | Move new cards in line: `place` 1 = next, a high number = the end. The daily limit still applies |
 | `add_tags(note_ids, tags)` / `remove_tags(...)` | yes | Add or remove tags |
 | `unsuspend_card(card_ids)` | yes | Unsuspend cards |
 | `delete_notes(note_ids, confirm)` | yes | Delete notes and their cards; refused without `confirm: true` |

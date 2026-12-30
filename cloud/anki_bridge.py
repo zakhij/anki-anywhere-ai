@@ -513,9 +513,17 @@ class AnkiBridge:
                 "deck": col.decks.name(did), "note_type": model["name"]}
 
     def tool_add_note(self, deck: str, note_type: str, fields: Dict[str, str], tags: Any = None) -> Dict[str, Any]:
-        res = self.on_main(lambda: self._add_one(
-            {"deck": deck, "note_type": note_type, "fields": fields, "tags": tags}))
-        return res
+        def work() -> Dict[str, Any]:
+            res = self._add_one({"deck": deck, "note_type": note_type, "fields": fields, "tags": tags})
+            if res["status"] == "added":  # not always at the end: Anki numbers new cards across all decks
+                did = self._col().get_card(res["card_ids"][0]).did
+                if not self._no_order(did):
+                    waiting = [n["note_id"] for n in self._new_notes(did) if n["waiting"]]
+                    if res["note_id"] in waiting:
+                        res["place"] = "%d of %d new cards" % (waiting.index(res["note_id"]) + 1, len(waiting))
+            return res
+
+        return self.on_main(work)
 
     def tool_add_notes(self, notes: List[Dict[str, Any]], deck: Optional[str] = None,
                        note_type: Optional[str] = None) -> Dict[str, Any]:
@@ -803,6 +811,131 @@ class AnkiBridge:
             else:
                 out["by_day"] = [{"date": (cutoff - timedelta(days=n - i)).date().isoformat(),
                                   **self._review_totals(by_day[i])} for i in sorted(by_day)]
+            return out
+
+        return self.on_main(work, timeout=30)
+
+    # ---------------------------------------------------------------- order of the new cards (1.8.0)
+
+    def _new_notes(self, did: int) -> List[Dict[str, Any]]:
+        """Notes with new cards in this deck (without subdecks), in the order in which they come up. The cards of a
+        note share a position. waiting: not suspended. Cards in a filtered deck are left out."""
+        notes: Dict[int, Dict[str, Any]] = {}
+        for nid, cid, due, queue in self._col().db.all(
+                "select nid, id, due, queue from cards where did = ? and type = 0 and odid = 0 order by due, ord, id", did):
+            n = notes.setdefault(nid, {"note_id": nid, "card_ids": [], "due": due, "waiting": False})
+            n["card_ids"].append(cid)
+            n["waiting"] = n["waiting"] or queue != -1
+        return list(notes.values())
+
+    def _no_order(self, did: int) -> Optional[str]:
+        """Why positions do not decide which new card of this deck comes next, if so."""
+        order = study_settings.read_deck_options(self._col(), did).get("new_card_gather_order")
+        if order in (None, "deck", "ascending_position"):
+            return None
+        return ("This deck picks its new cards with new_card_gather_order '%s', so they have no fixed order. "
+                "Change that option to 'deck' first (set_deck_options)." % order)
+
+    def _todays_queue(self, did: int) -> List[int]:
+        """card_ids still due today, in the deck last opened for review if it contains this one, else in this one."""
+        col = self._col()
+
+        def queue() -> List[int]:
+            return [q.card.id for q in col.sched.get_queued_cards(fetch_limit=9999).cards]
+
+        opened = col.decks.get_current_id()
+        if did in col.decks.deck_and_child_ids(opened):
+            return queue()
+        col.decks.select(did)
+        try:
+            return queue()
+        finally:
+            # Opening a deck is a step in Anki's undo history. Go back by undoing it, not by opening the other deck
+            # again, so that undo_last_rating still takes back the user's last change.
+            try:
+                col.undo()
+            except Exception:  # the history was just cleared (a new day began)
+                pass
+            if col.decks.get_current_id() != opened:
+                col.decks.select(opened)
+
+    def _upcoming(self, did: int, limit: int) -> Dict[str, Any]:
+        col, waiting, today = self._col(), [n for n in self._new_notes(did) if n["waiting"]], set(self._todays_queue(did))
+        cards = []
+        for i, n in enumerate(waiting[:limit]):
+            card = col.get_card(n["card_ids"][0])
+            cards.append({"place": i + 1, "card_id": card.id, "front": front_text(card)[:200], "status": self._status(card),
+                          "comes_up_today": any(c in today for c in n["card_ids"])})
+        return {"deck": col.decks.name(did), "new_cards_waiting": len(waiting), "next": cards}
+
+    def tool_list_new_cards(self, deck: str, limit: int = 10) -> Dict[str, Any]:
+        def work() -> Dict[str, Any]:
+            did, _, err = self._preset_for(deck)
+            err = err or self._no_order(did)
+            return {"error": err} if err else self._upcoming(did, self._as_int(limit, 1, 50))
+
+        return self.on_main(work, timeout=30)
+
+    def tool_reposition_new_cards(self, card_ids: Any, place: int = 1) -> Dict[str, Any]:
+        """Anki's Reposition, but by place in the deck instead of by position number."""
+        ids = list(dict.fromkeys(self._ids(card_ids)))
+        if not ids:
+            return {"error": "card_ids is empty"}
+        place = self._as_int(place, 1, 1000000)
+
+        def work() -> Dict[str, Any]:
+            col = self._col()
+            try:
+                cards = [col.get_card(i) for i in ids]
+            except Exception:
+                return {"error": "Not moved: at least one card_id does not exist."}
+            wrong = [c.id for c in cards if c.type != 0 or c.odid]
+            if wrong:
+                return {"error": "Not moved: only new cards have a place in line. These were already studied or are in "
+                                 "a filtered deck.", "card_ids": wrong}
+            if len({c.did for c in cards}) > 1:
+                return {"error": "Not moved: the cards are in different decks. Call once per deck."}
+            did = cards[0].did
+            err = self._no_order(did)
+            if err:
+                return {"error": "Not moved. " + err}
+
+            notes = {n["note_id"]: n for n in self._new_notes(did)}
+            moved = [notes.pop(nid) for nid in dict.fromkeys(c.nid for c in cards)]
+            # A new card the user is being asked right now stays first. Behind another one it could drop out of
+            # today's limit, and then its rating would be refused.
+            today = set(self._todays_queue(did))
+            asked = [n for n in notes.values() if any(c in self.shown and c in today for c in n["card_ids"])]
+            others = asked + [n for n in notes.values() if n not in asked]
+            # Everything that comes before the moved notes, suspended ones included; only waiting ones count for place.
+            cut, before = len(asked), 1
+            while cut < len(others) and before < place:
+                before += others[cut]["waiting"]
+                cut += 1
+            first, rest = others[:cut] + moved, others[cut:]
+            # Renumber the notes up to the moved ones; the others keep their numbers if there is room in front of them.
+            # Otherwise Anki moves up all new cards from there on, in every deck, which keeps their order.
+            shift = False
+            if rest:
+                start = min(n["due"] for n in rest)
+                if start > len(first):
+                    start -= len(first)
+                else:
+                    shift = True
+            else:
+                start = min(n["due"] for n in first)
+            changes = col.sched.reposition_new_cards([c for n in first for c in n["card_ids"]], starting_from=max(start, 0),
+                                                     step_size=1, randomize=False, shift_existing=shift)
+            self._notify(changes)
+            upcoming = self._upcoming(did, 5)
+            today = set(self._todays_queue(did))
+            waiting = [n["note_id"] for n in self._new_notes(did) if n["waiting"]]
+            out: Dict[str, Any] = {"moved": [
+                {"card_id": c.id, "front": front_text(c)[:200], "status": self._status(c),
+                 "place": waiting.index(c.nid) + 1 if c.nid in waiting else None, "comes_up_today": c.id in today}
+                for c in cards], **upcoming}
+            if asked:
+                out["note"] = "The new card the user is being asked right now stayed first."
             return out
 
         return self.on_main(work, timeout=30)

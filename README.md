@@ -3,7 +3,7 @@
 Study your Anki cards with Claude, or any other app that supports MCP, **with your computer off**. Works in voice
 chat on the phone too: the app reads you the front, waits for your answer, tells you the back and rates the card.
 It can also search your cards, create and edit notes, manage tags and decks and change your study settings:
-26 tools in all.
+28 tools in all.
 
 ```
 Claude, ChatGPT, Cursor, ... ──HTTPS──> your server at Fly.io (login, tools, your collection) ──nightly──> private GitHub repository
@@ -21,8 +21,8 @@ Start here: **[setup and operation](cloud/README.md)**. All tools and settings: 
 | Group | Tools |
 |---|---|
 | Reviewing | `list_decks`, `start_review`, `get_current_card`, `rate_card`, `bury_card`, `suspend_card`, `undo_last_rating`, `end_review` |
-| Finding | `search_cards`, `get_note`, `card_info`, `get_study_stats`, `get_note_types` |
-| Changing | `add_note`, `add_notes`, `edit_card`, `create_deck`, `move_cards`, `add_tags`, `remove_tags`, `unsuspend_card`, `delete_notes`, `sync` |
+| Finding | `search_cards`, `get_note`, `card_info`, `get_study_stats`, `list_new_cards`, `get_note_types` |
+| Changing | `add_note`, `add_notes`, `edit_card`, `create_deck`, `move_cards`, `reposition_new_cards`, `add_tags`, `remove_tags`, `unsuspend_card`, `delete_notes`, `sync` |
 | Settings | `get_study_settings`, `set_preferences`, `set_deck_options` |
 
 Tools that change the collection are marked as writing, and the app is told to ask before using them (except rating,
