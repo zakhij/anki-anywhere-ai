@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 import study_settings
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 SCOPE = "anki"
 ACCESS_TTL = 60 * 60
 REFRESH_TTL = 90 * 24 * 60 * 60
@@ -65,6 +65,10 @@ search_cards finds cards on a topic (e.g. "are there other cards about this?"); 
 anything and does not disturb the running review. Summarise the hits briefly instead of reading them all.
 edit_card changes the text of a card (e.g. to rename it or fix a mistake). Before calling it, tell
 the user exactly which field you will change and the new wording, and only proceed once they agree.
+reposition_new_cards brings a new card forward (or back) in line; list_new_cards shows the line. When the user
+asks for a card to come sooner, that is their OK. Then say when it comes: if comes_up_today is false, today's
+limit of new cards leaves it for a later study day (at place 1, the next one). add_note says at which place the new
+card is.
 For voice: no formatting, read lists as flowing speech, keep it short.
 """
 
@@ -193,7 +197,7 @@ TOOLS = [
     _tool("suspend_card", "WRITES: suspends the current card indefinitely (until unsuspend_card); returns the next card.",
           {"card_id": _GUARD, "whole_note": _WHOLE}),
     _tool("undo_last_rating", "WRITES: undoes the last change made in Anki (rating, bury, suspend, edit, add, "
-          "move, tags, delete) and returns the current card."),
+          "move, reposition, tags, delete) and returns the current card."),
     _tool("end_review", "Closes the review and returns Anki to the deck list."),
     # --- finding and reading
     _tool("search_cards",
@@ -220,6 +224,9 @@ TOOLS = [
                                    "'next day starts at' hour, not at midnight"},
            "break_minutes": {"type": "integer", "default": 5, "minimum": 1, "maximum": 60,
                              "description": "More than this many minutes between two reviews count as a break"}}),
+    _tool("list_new_cards", "Read-only. The new cards of a deck (without subdecks) that are next in line, in order, and "
+          "whether each comes up today. Only new cards; the ones due for review are not in this line.",
+          {"deck": {"type": "string"}, "limit": {"type": "integer", "default": 10, "minimum": 1, "maximum": 50}}, ["deck"]),
     _tool("get_note_types", "Read-only. Lists note types with their field names; call before adding notes."),
     # --- changing the collection
     _tool("add_note", "WRITES: creates one note. Refuses (and reports) a duplicate instead of adding it.",
@@ -235,6 +242,13 @@ TOOLS = [
           {"name": {"type": "string"}}, ["name"]),
     _tool("move_cards", "WRITES: moves cards to another existing deck.",
           {"card_ids": _CIDS, "deck": {"type": "string"}}, ["card_ids", "deck"]),
+    _tool("reposition_new_cards",
+          "WRITES: moves new cards to another place in their deck's line of new cards, e.g. to the front so that they come "
+          "up next. Several cards end up one after the other, in the order given; the cards of one note move together. "
+          "A new card the user is being asked right now stays first. Does not raise the daily limit of new cards: "
+          "comes_up_today in the result says whether a card still comes today. Only cards that were never studied.",
+          {"card_ids": _CIDS, "place": {"type": "integer", "default": 1, "minimum": 1, "description":
+                                        "1 = next in line, 2 = second, ...; more than there are = the end"}}, ["card_ids"]),
     _tool("add_tags", "WRITES: adds tags to notes.", {"note_ids": _NIDS, "tags": _TAGS}, ["note_ids", "tags"]),
     _tool("remove_tags", "WRITES: removes tags from notes.", {"note_ids": _NIDS, "tags": _TAGS}, ["note_ids", "tags"]),
     _tool("unsuspend_card", "WRITES: unsuspends cards (find them with search_cards 'is:suspended').",
